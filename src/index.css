@@ -1,0 +1,445 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --color-bl-bg: #06070a;
+  --color-bl-surface: #0c0d12;
+  --color-bl-surface-2: #12141c;
+  --color-bl-border: #1e2230;
+  --color-bl-accent: #8b5cf6;
+  --color-bl-accent-hover: #a78bfa;
+  --color-bl-success: #22c55e;
+  --color-bl-warning: #f59e0b;
+  --color-bl-danger: #ef4444;
+  --color-bl-muted: #8b92a8;
+  --color-bl-text: #e8eaf0;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  height: 100vh;
+  margin: 0;
+}
+
+body,
+#root {
+  height: 100vh;
+  min-height: 0;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  font-family: var(--font-sans);
+  background: var(--color-bl-bg);
+  color: var(--color-bl-text);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* App shell — fixed viewport, internal panel scroll only */
+.app-shell {
+  display: flex;
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.app-shell-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--color-bl-border);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-bl-muted);
+}
+
+textarea,
+input,
+select,
+button {
+  font-family: inherit;
+}
+
+.prose-chat pre {
+  background: var(--color-bl-surface-2);
+  border: 1px solid var(--color-bl-border);
+  border-radius: 8px;
+  padding: 12px;
+  overflow-x: auto;
+  font-size: 13px;
+}
+
+.prose-chat code {
+  background: var(--color-bl-surface-2);
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 13px;
+}
+
+/* IDE chrome */
+.ide-activity-bar {
+  box-shadow: 1px 0 0 rgba(255, 255, 255, 0.03);
+}
+
+.ide-panel {
+  transition: box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.ide-right-rail {
+  box-shadow: -1px 0 0 rgba(255, 255, 255, 0.03);
+}
+
+@keyframes ide-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ide-animate-in {
+  animation: ide-fade-in 0.2s ease-out;
+}
+
+@keyframes slide-in-from-top-1 {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-in {
+  animation-duration: 150ms;
+  animation-timing-function: ease-out;
+  animation-fill-mode: both;
+}
+
+.fade-in {
+  animation-name: ide-fade-in;
+}
+
+.slide-in-from-top-1 {
+  animation-name: slide-in-from-top-1;
+}
+
+/* Compact IDE tabs (center, bottom, terminal) */
+.ide-tab-strip {
+  scrollbar-width: none;
+}
+.ide-tab-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.ide-tab {
+  position: relative;
+  color: var(--color-bl-muted);
+  border-radius: 4px;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+.ide-tab:hover {
+  color: var(--color-bl-text);
+  background: rgba(139, 92, 246, 0.06);
+}
+.ide-tab-active {
+  color: var(--color-bl-accent-hover);
+  background: rgba(139, 92, 246, 0.1);
+}
+.ide-tab-active::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: linear-gradient(90deg, var(--color-bl-accent), var(--color-bl-accent-hover));
+  box-shadow: 0 0 8px rgba(139, 92, 246, 0.45);
+}
+
+.ide-empty-state {
+  background: radial-gradient(ellipse at 50% 30%, rgba(139, 92, 246, 0.06), transparent 60%);
+}
+
+.ide-shell {
+  background: var(--color-bl-bg);
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ide-top-bar {
+  -webkit-app-region: drag;
+}
+.ide-top-bar button,
+.ide-top-bar input,
+.ide-top-bar kbd {
+  -webkit-app-region: no-drag;
+}
+
+.ide-titlebar-spacer {
+  -webkit-app-region: drag;
+}
+
+.ide-command-pill {
+  -webkit-app-region: no-drag;
+}
+
+.ide-workspace-panel {
+  border: none;
+  box-shadow: none;
+}
+
+/* Panel hierarchy — workspace brightest, sidebars dimmer, terminal darkest */
+.ide-workspace-surface {
+  background: #0c0e14;
+}
+
+.ide-workspace-center {
+  background: #0d0f16;
+  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.03), inset -1px 0 0 rgba(0, 0, 0, 0.35);
+}
+
+.ide-workspace-tabs {
+  background: #0b0c11;
+}
+
+.ide-panel-agent-rail {
+  background: #07080a;
+  border-color: rgba(30, 34, 48, 0.55);
+}
+
+.ide-panel-explorer {
+  background: #07080a;
+  border-color: rgba(30, 34, 48, 0.55);
+}
+
+.ide-panel-terminal {
+  background: #050608;
+}
+
+.composer-task-dock {
+  background: #090a0f;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.composer-footer-safe {
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), 4px);
+}
+
+/* Disable width/height transitions while dragging panel edges */
+body.ide-resizing .ide-panel-agent-rail,
+body.ide-resizing .ide-panel-explorer,
+body.ide-resizing .ide-panel-terminal {
+  transition: none !important;
+}
+
+.ide-center-tab {
+  position: relative;
+  padding: 0 8px;
+  height: 24px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--color-bl-muted);
+  transition: color 0.12s ease;
+  flex-shrink: 0;
+}
+.ide-center-tab:hover {
+  color: var(--color-bl-text);
+}
+.ide-center-tab-active {
+  color: var(--color-bl-accent-hover);
+}
+.ide-center-tab-active::after {
+  content: '';
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 0;
+  height: 2px;
+  background: var(--color-bl-accent);
+  box-shadow: 0 0 10px rgba(139, 92, 246, 0.5);
+  border-radius: 2px 2px 0 0;
+}
+
+/* Composer UX */
+.composer-file-card {
+  animation: composer-card-in 0.2s ease-out;
+}
+.composer-file-editing {
+  animation: composer-pulse 1.6s ease-in-out infinite;
+}
+.composer-diff-stream {
+  transition: opacity 0.15s ease;
+}
+.composer-reasoning-item {
+  animation: composer-fade-in 0.18s ease-out;
+}
+.composer-step[data-running='true'] {
+  animation: composer-step-glow 1.2s ease-in-out infinite;
+}
+
+@keyframes composer-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes composer-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 rgba(139, 92, 246, 0);
+  }
+  50% {
+    box-shadow: 0 0 10px rgba(139, 92, 246, 0.2);
+  }
+}
+
+@keyframes composer-step-glow {
+  0%,
+  100% {
+    border-left-color: rgba(167, 139, 250, 0.5);
+  }
+  50% {
+    border-left-color: rgba(167, 139, 250, 1);
+  }
+}
+
+@keyframes composer-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.xterm .xterm-prompt {
+  color: #a78bfa;
+}
+
+/* Continuous awareness */
+.agent-presence-active {
+  animation: agent-presence-glow 1.8s ease-in-out infinite;
+}
+.agent-presence-pulse {
+  animation: agent-presence-glow 2.4s ease-in-out infinite;
+}
+.agent-presence-idle {
+  opacity: 0.55;
+}
+
+.awareness-chip {
+  animation: awareness-chip-in 0.22s ease-out;
+}
+.awareness-suggestion:hover {
+  box-shadow: 0 0 12px rgba(139, 92, 246, 0.12);
+}
+
+.composer-skeleton {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.03) 0%,
+    rgba(139, 92, 246, 0.08) 50%,
+    rgba(255, 255, 255, 0.03) 100%
+  );
+  background-size: 200% 100%;
+  animation: composer-shimmer 1.4s ease-in-out infinite;
+}
+
+.composer-step-pending {
+  opacity: 0.45;
+}
+
+@keyframes agent-presence-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 rgba(167, 139, 250, 0);
+  }
+  50% {
+    box-shadow: 0 0 8px rgba(167, 139, 250, 0.55);
+  }
+}
+
+@keyframes awareness-chip-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes composer-shimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+
+/* Live run stream density — font + spacing scale */
+.stream-density-sm .stream-tool-card {
+  font-size: 9px;
+}
+.stream-density-sm .stream-tool-card button {
+  padding: 0.2rem 0.35rem;
+}
+.stream-density-md .stream-tool-card {
+  font-size: 10px;
+}
+.stream-density-md .stream-tool-card button {
+  padding: 0.25rem 0.4rem;
+}
+.stream-density-lg .stream-tool-card {
+  font-size: 12px;
+}
+.stream-density-lg .stream-tool-card button {
+  padding: 0.5rem 0.625rem;
+}
+.stream-density-lg .stream-tool-card .text-\[11px\] {
+  font-size: 12px;
+}
+.stream-density-lg .stream-tool-card .text-\[10px\] {
+  font-size: 11px;
+}
+.stream-density-lg .stream-tool-card .text-\[9px\] {
+  font-size: 10px;
+}
