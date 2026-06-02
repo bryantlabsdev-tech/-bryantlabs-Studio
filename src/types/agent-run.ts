@@ -130,6 +130,47 @@ export interface TaskMemory {
   regenerationProhibited?: boolean
 }
 
+/** Persisted across follow-up prompts within a project session. */
+export type ProjectFileRole =
+  | 'component'
+  | 'style'
+  | 'entry'
+  | 'hook'
+  | 'service'
+  | 'context'
+  | 'lib'
+  | 'unknown'
+
+/** Serializable constraint snapshot for cross-prompt enforcement. */
+export interface PersistedConstraintSnapshot {
+  allowedPaths: string[] | null
+  forbiddenPaths: string[]
+  kinds: string[]
+  uiOnly: boolean
+  cssOnly: boolean
+  summary: string
+}
+
+export interface RunProjectState {
+  productIntent: string
+  appIntent: string
+  changedFiles: string[]
+  createdFiles: string[]
+  lastDiagnostics: StructuredDiagnostic[]
+  lastTaskStatus?: TaskOutcomeStatus
+  lastVerification?: {
+    taskStatus: TaskOutcomeStatus
+    missingRequired: string[]
+  }
+  constraintSummary?: string
+  /** Last effective routing slice (follow-up text). */
+  lastRoutingObjective?: string
+  /** Path → role from dependency graph / edits (edit targeting). */
+  fileRoles?: Record<string, ProjectFileRole>
+  persistedConstraints?: PersistedConstraintSnapshot
+  updatedAt: number
+}
+
 export interface AgentRun {
   id: string
   taskId: string
@@ -188,6 +229,8 @@ export interface AgentRun {
   routingReason?: string
   /** Live + final run summary for the Run Summary panel (derived from run state). */
   runSummary?: AgentRunSummary
+  /** Cross-prompt project context (files, diagnostics, constraints). */
+  projectState?: RunProjectState
 }
 
 /** High-level outcome shown in the Run Summary panel. */

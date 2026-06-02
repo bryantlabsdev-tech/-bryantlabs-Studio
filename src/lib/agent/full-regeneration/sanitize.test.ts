@@ -23,6 +23,30 @@ export default function App() {
     expect(extracted).toContain('export default function App')
   })
 
+  it('keeps interface and type declarations between imports and export default', () => {
+    const source = `import type { Expense } from '../types'
+
+export interface SummaryPanelProps {
+  expenses: Expense[]
+}
+
+type MonthTotals = { [month: string]: number }
+
+export default function SummaryPanel({ expenses }: SummaryPanelProps) {
+  const t: MonthTotals = {}
+  return <section>{expenses.length}</section>
+}
+`
+    const extracted = extractLargestTsxBlock(source)
+    expect(extracted).toContain("import type { Expense }")
+    expect(extracted).toContain('export interface SummaryPanelProps')
+    expect(extracted).toContain('type MonthTotals')
+    expect(extracted).toContain('export default function SummaryPanel')
+    const { content } = sanitizeAndExtractTsx(source)
+    expect(content).toContain('export interface SummaryPanelProps')
+    expect(content).toContain('type MonthTotals')
+  })
+
   it('matches imports when a blank line precedes export default', () => {
     const source = `import { useState } from 'react'
 import DetailPanel from './components/DetailPanel'

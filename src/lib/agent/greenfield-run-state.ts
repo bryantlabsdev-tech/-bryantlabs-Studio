@@ -1,34 +1,22 @@
 import { isGreenfieldCreatePrompt } from '@/lib/agent/greenfield-detection'
 
-/** Injected blocks must not affect enhancement / broad-UI routing. */
-const ROUTING_INTENT_MARKERS = [
-  '\n\n## AGENT RUN CONTEXT',
-  '\n\nGENERIC APP BUILDER MODE',
-  '\n\nPOST-SCAFFOLD',
-  '\n\nDYNAMIC PRODUCT BLUEPRINT',
-  '\n\nREQUIRED PRODUCT BLUEPRINT',
-  '\n\nRUN MEMORY',
-  '\n\nUser follow-up:',
-] as const
-
-/** User-authored prompt only (strips run-injected planning/context). */
-export function userIntentObjectiveForRouting(objective: string): string {
-  let t = objective.trim()
-  for (const marker of ROUTING_INTENT_MARKERS) {
-    const idx = t.indexOf(marker)
-    if (idx >= 0) t = t.slice(0, idx).trim()
-  }
-  return t
-}
+// Routing-text helpers live in a dependency-free leaf module to avoid a circular
+// import between greenfield-detection and greenfield-run-state. Re-exported here
+// for backward compatibility with existing import sites.
+export {
+  userIntentObjectiveForRouting,
+  extractUserFollowUp,
+  routingIntentObjective,
+} from '@/lib/agent/routing-objective'
 
 export interface GreenfieldRunLock {
   runStartedAsGreenfield: boolean
 }
 
 export function createGreenfieldRunLock(baseObjective: string): GreenfieldRunLock {
-  const userObjective = userIntentObjectiveForRouting(baseObjective)
+  // Pass the full objective; isGreenfieldCreatePrompt is follow-up aware.
   return {
-    runStartedAsGreenfield: isGreenfieldCreatePrompt(userObjective),
+    runStartedAsGreenfield: isGreenfieldCreatePrompt(baseObjective),
   }
 }
 

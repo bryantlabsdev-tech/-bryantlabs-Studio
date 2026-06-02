@@ -94,6 +94,9 @@ export function removeTrailingProse(text: string): string {
 /** Pick the largest block that looks like a React/TSX module. */
 export function extractLargestTsxBlock(text: string): string {
   const markers = [
+    // Imports followed (possibly via interfaces/types/consts/comments) by export default.
+    // Keeps top-level type/interface declarations that sit between imports and the component.
+    /(?:^|\n)((?:import\s+[^\n]+\n(?:\s*\n)*)+[\s\S]*?export\s+default\s+[\s\S]*)$/i,
     // Every top-level import line before export default (allow blank lines between imports and export).
     /(?:^|\n)((?:import\s+[^\n]+\n(?:\s*\n)*)+export\s+default\s+[\s\S]*)$/i,
     /(?:^|\n)(export\s+default\s+function[\s\S]*)$/i,
@@ -116,7 +119,12 @@ export function removeFilenameLabels(text: string): string {
 }
 
 export function removeMarkdownBackticksInline(text: string): string {
-  return text.replace(/`([^`\n]+)`/g, '$1')
+  return text.replace(/`([^`\n]+)`/g, (match, inner: string) => {
+    // Preserve JS template literals — stripping their backticks breaks code
+    // (e.g. `id-${x}` → id-${x} is a syntax error).
+    if (inner.includes('${')) return match
+    return inner
+  })
 }
 
 export function removeAccidentalModuleDeclarations(text: string): string {

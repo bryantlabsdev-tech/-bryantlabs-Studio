@@ -38,7 +38,7 @@ function newExpenseId(): string {
   if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
     return crypto.randomUUID()
   }
-  return \`exp-\${Date.now()}\`
+  return 'exp-' + Date.now().toString(36)
 }
 
 function emptyExpense(): Expense {

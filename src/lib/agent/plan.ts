@@ -86,8 +86,10 @@ import {
 export { PlanPathGroundingError } from '@/lib/agent/paths'
 export type { PlanDiscoveryDiagnostics } from '@/lib/agent/project-file-map'
 import {
+  buildErrorFixBatchPlanPromptNote,
   buildErrorFixPlanPromptNote,
   constrainPlanToErrorFixTarget,
+  constrainPlanToErrorFixTargets,
   type ErrorFixTarget,
 } from '@/lib/agent/error-fix-target'
 import {
@@ -159,6 +161,7 @@ function buildPlanPrompt(
   retrievalBlock: string,
   retryNote?: string,
   errorFixTarget?: ErrorFixTarget,
+  errorFixTargets?: ErrorFixTarget[],
   userScopeNote?: string,
   jsonStrictNote?: string,
   isGroq = false
@@ -171,7 +174,12 @@ function buildPlanPrompt(
   const groqRules = isGroq
     ? `\n\n${GROQ_PLAN_SYSTEM_JSON_RULES}`
     : ''
-  const targetNote = isErrorFix && errorFixTarget ? buildErrorFixPlanPromptNote(errorFixTarget) : ''
+  const targetNote =
+    isErrorFix && errorFixTargets && errorFixTargets.length > 1
+      ? buildErrorFixBatchPlanPromptNote(errorFixTargets)
+      : isErrorFix && errorFixTarget
+        ? buildErrorFixPlanPromptNote(errorFixTarget)
+        : ''
 
   return `${modeLabel} — Create an implementation PLAN only. Do NOT write code patches yet.
 ${targetNote}${userScopeNote ?? ''}
@@ -320,6 +328,7 @@ export async function generateAgentPlan(
   errorFixTarget?: ErrorFixTarget,
   prebuiltFileMap?: Awaited<ReturnType<typeof buildProjectFileMap>>,
   hooks?: {
+    errorFixTargets?: ErrorFixTarget[]
     onPlannerParseDiagnostics?: (d: PlannerParseDiagnosticsState) => void
     clearPlannerParseDiagnostics?: () => void
     onPlanDiscoveryDiagnostics?: (d: PlanDiscoveryDiagnostics) => void
@@ -329,6 +338,7 @@ export async function generateAgentPlan(
     reuseGreenfieldPlan?: GreenfieldAppPlan
   }
 ): Promise<AgentPlan> {
+  const errorFixTargets = hooks?.errorFixTargets
   if (!isSubstantiveUserPrompt(task)) {
     logPlannerSkipped('empty', task)
     throw new Error('Enter a task description before planning.')
@@ -374,6 +384,7 @@ export async function generateAgentPlan(
           task,
           isErrorFix,
           errorFixTarget,
+          errorFixTargets,
           prebuiltFileMap,
           hooks,
           scaffoldMode,
@@ -416,6 +427,7 @@ async function generateAgentPlanTimedBody(opts: {
   task: string
   isErrorFix: boolean
   errorFixTarget?: ErrorFixTarget
+  errorFixTargets?: ErrorFixTarget[]
   prebuiltFileMap?: Awaited<ReturnType<typeof buildProjectFileMap>>
   hooks?: {
     onPlannerParseDiagnostics?: (d: PlannerParseDiagnosticsState) => void
@@ -438,6 +450,7 @@ async function generateAgentPlanTimedBody(opts: {
     task,
     isErrorFix,
     errorFixTarget,
+    errorFixTargets,
     prebuiltFileMap,
     hooks,
     scaffoldMode,
@@ -563,6 +576,7 @@ async function generateAgentPlanTimedBody(opts: {
           retrievalBlock,
           retryNote,
           errorFixTarget,
+          errorFixTargets,
           userScopeNote,
           jsonStrictNote,
           isGroq
@@ -649,7 +663,9 @@ async function generateAgentPlanTimedBody(opts: {
       await throwGroundingFailure('Plan path validation failed after retries.', lastRejected)
     }
 
-    if (errorFixTarget && plan.filesLikelyChanged.length > 0) {
+    if (errorFixTargets && errorFixTargets.length > 1 && plan.filesLikelyChanged.length > 0) {
+      plan = constrainPlanToErrorFixTargets(plan, errorFixTargets, catalog)
+    } else if (errorFixTarget && plan.filesLikelyChanged.length > 0) {
       plan = constrainPlanToErrorFixTarget(plan, errorFixTarget, catalog)
     }
 

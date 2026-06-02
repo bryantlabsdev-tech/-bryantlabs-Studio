@@ -31,12 +31,19 @@ export async function runGreenfieldFolderBootstrapIfNeeded(opts: {
   preserveLinkedRepoPath?: boolean
   /** Relative dir under linked repo (e.g. projects/calculator-app). */
   childRelDir?: string
+  /**
+   * Scaffold an empty linked folder even when the prompt is not a textbook
+   * "build X from scratch" greenfield phrasing. An empty workspace has nothing
+   * to edit, so the only sensible action is to scaffold a baseline app.
+   */
+  scaffoldEmptyWorkspace?: boolean
   onLog?: (line: string) => void
 }): Promise<GreenfieldFolderBootstrapResult> {
   const emit = (line: string) => opts.onLog?.(line)
   const objective = opts.objective
+  const greenfieldByPrompt = isGreenfieldCreatePrompt(objective)
 
-  if (!isGreenfieldCreatePrompt(objective)) {
+  if (!greenfieldByPrompt && !opts.scaffoldEmptyWorkspace) {
     const catalog = await loadIndexedPathCatalog(opts.projectId)
     return {
       bootstrapped: false,
@@ -46,15 +53,21 @@ export async function runGreenfieldFolderBootstrapIfNeeded(opts: {
     }
   }
 
-  emit('greenfield=true')
+  emit(`greenfield=${greenfieldByPrompt} scaffoldEmptyWorkspace=${Boolean(opts.scaffoldEmptyWorkspace)}`)
 
   const mapForScaffold = opts.childRelDir
     ? filterFileMapToChildProject(opts.fileMap, opts.childRelDir)
     : opts.fileMap
   const hasPkg = mapForScaffold.existingPaths.has('package.json')
-  const state = resolveGreenfieldWorkspaceState(objective, mapForScaffold, {
+  const baseState = resolveGreenfieldWorkspaceState(objective, mapForScaffold, {
     hasPackageJson: hasPkg,
   })
+  // An empty folder is greenfield by workspace state even if the prompt wording
+  // didn't match the create-prompt regex.
+  const state =
+    greenfieldByPrompt || !baseState.folderIsEmpty
+      ? baseState
+      : { ...baseState, greenfield: true }
 
   emit(
     formatGreenfieldDetectionLog(state, {

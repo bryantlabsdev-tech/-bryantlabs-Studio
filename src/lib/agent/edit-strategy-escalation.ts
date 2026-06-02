@@ -20,10 +20,35 @@ export interface RunStrategyAdvanceResult {
   preferDeterministicTemplate: boolean
 }
 
+/**
+ * Minimum surgical repair attempts before we escalate to a whole-file regen.
+ * Surgical repair (find+replace on the failing lines) is the safest edit; a
+ * premature full regeneration can clobber otherwise-working code. We only move
+ * to `full_regeneration` after surgical repair has genuinely failed repeatedly.
+ */
+export const MIN_SURGICAL_ATTEMPTS_BEFORE_FULL_REGEN = 2
+
 export function advanceRunEditStrategy(
   current: RunEditStrategyLevel,
-  objective: string
+  objective: string,
+  opts?: { surgicalAttempts?: number; minSurgicalAttempts?: number }
 ): RunStrategyAdvanceResult {
+  const minSurgical =
+    opts?.minSurgicalAttempts ?? MIN_SURGICAL_ATTEMPTS_BEFORE_FULL_REGEN
+  const surgicalAttempts = opts?.surgicalAttempts ?? Number.POSITIVE_INFINITY
+
+  // Keep repairing surgically until we've tried it enough times. This protects
+  // working code from being overwritten by an early full rewrite.
+  if (current === 'surgical' && surgicalAttempts < minSurgical) {
+    return {
+      next: 'surgical',
+      message: `Retrying surgical repair (attempt ${surgicalAttempts + 1} of ${minSurgical})`,
+      objectiveSuffix:
+        '\n\nFix only the specific lines causing the failure with find+replace edits. Do not rewrite whole files.',
+      preferDeterministicTemplate: false,
+    }
+  }
+
   const idx = ORDER.indexOf(current)
   const next = ORDER[Math.min(idx + 1, ORDER.length - 1)]
 

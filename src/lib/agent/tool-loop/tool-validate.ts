@@ -13,9 +13,14 @@ import {
   resolveFileEditPolicy,
 } from '@/lib/agent/edit-policy-resolver'
 import { summarizeEditFileArgsForPolicy } from '@/lib/agent/tool-loop/edit-file-args'
+import {
+  isPathAllowedByConstraints,
+  type EditConstraintPolicy,
+} from '@/lib/agent/edit-constraints'
 
 export interface ToolLoopContext {
   allowedEditFiles: string[]
+  constraintPolicy?: EditConstraintPolicy
   fileMap?: ProjectFileMap
   /** Paths scheduled for creation in the plan (newFile: true). */
   scheduledCreations?: Set<string>
@@ -142,6 +147,15 @@ export function validateToolArgs(
       return {
         ok: false,
         message: `edit_file blocked: "${path}" is outside scoped files. Only edit: ${ctx.allowedEditFiles.join(', ')}.`,
+      }
+    }
+    if (ctx.constraintPolicy) {
+      const check = isPathAllowedByConstraints(path, ctx.constraintPolicy)
+      if (!check.ok) {
+        return {
+          ok: false,
+          message: `edit_file blocked: ${check.reason ?? 'user constraint'}`,
+        }
       }
     }
     const tsDiagnosticCode = ctx.objective?.match(/\b(TS\d{4})\b/i)?.[1]

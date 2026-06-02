@@ -23,6 +23,7 @@ import { buildAssistantSystemPrompt } from '@/lib/assistant-context'
 import { buildToolLoopSystemPrompt } from '@/lib/agent/tool-loop/prompt'
 import { buildEditFileTurnReminderForRun } from '@/lib/agent/tool-loop/edit-file-args'
 import { isMainAppEntryPath } from '@/lib/agent/broad-ui-app-policy'
+import { pickBroadUiFocusPath } from '@/lib/agent/edit-targeting'
 import {
   attemptBroadUiFullContentRecovery,
   broadUiRecoveryTargetPaths,
@@ -50,7 +51,10 @@ import {
   resolveAtMentions,
   buildMentionsPromptNote,
 } from '@/lib/agent/tool-loop/mentions'
-import { resolveScopedEditFiles } from '@/lib/agent/tool-loop/scope-files'
+import {
+  mergeAllowedEditScopes,
+  resolveScopedEditFiles,
+} from '@/lib/agent/tool-loop/scope-files'
 import { isScopedAppShellFollowUp } from '@/lib/agent/scoped-app-follow-up'
 import {
   filterPathsByUserExclusions,
@@ -125,10 +129,16 @@ import {
 } from '@/lib/agent/app-intent'
 import { buildGenericProductBlueprint } from '@/lib/agent/generic-product-blueprint'
 import { isGreenfieldCreatePrompt } from '@/lib/agent/greenfield-detection'
+import { formatGreenfieldContextPreservedLog } from '@/lib/agent/greenfield-run-state'
 import {
-  formatGreenfieldContextPreservedLog,
-  userIntentObjectiveForRouting,
-} from '@/lib/agent/greenfield-run-state'
+  isEffectiveGreenfieldCreate,
+  routingIntentObjective,
+} from '@/lib/agent/run-routing-context'
+import {
+  buildConstraintPromptBlock,
+  parseEditConstraints,
+  type EditConstraintPolicy,
+} from '@/lib/agent/edit-constraints'
 import { isBroadUiRebuildIntent } from '@/lib/agent/jsx-task-intent'
 import { buildTurnRetrievalBlock } from '@/lib/agent/retrieval-context'
 import {
@@ -184,6 +194,8 @@ export interface ToolLoopResult {
   partialApplied?: boolean
   partialAppliedReason?: string
   broadUiRecovery?: BroadUiRecoveryDiagnostics
+  /** Non-fatal notices (e.g. optional provider timeouts after core success). */
+  warnings?: string[]
 }
 
 interface ParsedTurn {
@@ -284,6 +296,7 @@ export async function runToolLoop(opts: {
   approvalMode: RunApprovalMode
   memoryPrompt?: string
   errorFixTarget?: ErrorFixTarget
+  errorFixTargets?: ErrorFixTarget[]
   isErrorFix?: boolean
   /** Phase 4: after outcome escalation, prefer built-in template over model JSON. */
   forceDeterministicTemplate?: boolean
@@ -298,6 +311,8 @@ export async function runToolLoop(opts: {
   greenfieldPlan?: import('@/lib/agent/greenfield-planner').GreenfieldAppPlan
   repoPath?: string
   greenfieldChildProjectCwd?: string | null
+  constraintPolicy?: EditConstraintPolicy
+  editTargetingNote?: string
   callbacks: ToolLoopCallbacks
 }): Promise<ToolLoopResult> {
   const {
@@ -329,10 +344,9 @@ export async function runToolLoop(opts: {
   }
 
   const mode = toRunApprovalMode(approvalMode)
-  const runStartedAsGreenfield = opts.runStartedAsGreenfield === true
-  const routingObjective = runStartedAsGreenfield
-    ? userIntentObjectiveForRouting(objective)
-    : objective
+  const routingObjective = routingIntentObjective(objective)
+  const runStartedAsGreenfield =
+    opts.runStartedAsGreenfield === true && isEffectiveGreenfieldCreate(objective)
 
   if (runStartedAsGreenfield) {
     callbacks.onStream('status', formatGreenfieldContextPreservedLog())
@@ -362,13 +376,17 @@ export async function runToolLoop(opts: {
   const rules = await loadProjectRules(project.id)
   const mentions = await resolveAtMentions(project.id, parseAtMentions(objective))
   const mentionNote = buildMentionsPromptNote(mentions)
-  const allowedEditFiles = await resolveScopedEditFiles(
-    project.id,
-    objective,
-    mentions
+  const constraintPolicy =
+    opts.constraintPolicy ?? parseEditConstraints(objective, { fileMap })
+  const scopedFiles = await resolveScopedEditFiles(project.id, objective, mentions)
+  const allowedEditFiles = mergeAllowedEditScopes(
+    scopedFiles,
+    constraintPolicy.allowedPaths,
+    opts.errorFixTargets?.map((t) => t.filePath)
   )
   const toolCtx = {
     allowedEditFiles,
+    constraintPolicy,
     fileMap,
     scheduledCreations,
     runCreatedFiles,
@@ -442,10 +460,10 @@ export async function runToolLoop(opts: {
         repoContext,
       ].join('\n\n')
 
-  const broadUiFocusPath =
-    allowedEditFiles.find((p) => isMainAppEntryPath(p)) ??
-    allowedEditFiles.find((p) => /index\.css$/i.test(p)) ??
-    'src/App.tsx'
+  const broadUiFocusPath = pickBroadUiFocusPath({
+    allowedEditFiles,
+    planPaths,
+  })
   let broadUiModelStallCount = 0
   let broadUiRecoveryDiagnostics: BroadUiRecoveryDiagnostics | undefined
   let broadUiRecoveryAttempted = false
@@ -724,6 +742,7 @@ Start by reading the most relevant file(s) using read_file with args.path set, t
         broadUiDirectGeneration: true,
         escalatedPaths: escalatedPaths.length ? escalatedPaths : undefined,
         escalationMessage,
+        warnings: direct.warnings?.length ? direct.warnings : undefined,
       }
     }
 

@@ -161,6 +161,8 @@ export interface BroadUiDirectGenerationResult {
   providersTried: string[]
   lastProviderUsed: string
   failureReason?: string
+  /** Non-fatal notices (e.g. optional provider timeouts after core success). */
+  warnings?: string[]
   broadUiDirectGeneration: true
 }
 

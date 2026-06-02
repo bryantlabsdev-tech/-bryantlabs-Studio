@@ -21,6 +21,10 @@ import {
 import { assertPatchesPersisted, PatchPersistenceError } from '@/lib/agent/patch-persistence'
 import { refreshWorkspaceAfterPatchApply } from '@/lib/agent/patch-review'
 import { incrementalReindexFiles } from '@/lib/agent/repo-intelligence/index-cache'
+import {
+  filterPatchesByConstraints,
+  type EditConstraintPolicy,
+} from '@/lib/agent/edit-constraints'
 
 export { PatchPersistenceError } from '@/lib/agent/patch-persistence'
 
@@ -48,6 +52,8 @@ export interface ApplyPatchesOptions {
   refreshWorkspace?: boolean
   /** Verify disk matches patch content after write (default true). */
   verifyPersistence?: boolean
+  /** Block patches that violate NL/path constraints from the user prompt. */
+  constraintPolicy?: EditConstraintPolicy
 }
 
 export interface ApplyPatchesResult {
@@ -265,13 +271,27 @@ export async function applyPatchesToRepo(
   const editStrategy =
     options?.editStrategy ?? inferEditStrategyFromPatches(patches)
 
-  const { valid, rejected } = validatePatchBatch(patches, {
+  let toApply = patches
+  if (options?.constraintPolicy) {
+    const { patches: kept, blocked } = filterPatchesByConstraints(
+      patches,
+      options.constraintPolicy
+    )
+    if (blocked.length > 0) {
+      throw new Error(
+        `Patch apply blocked by user constraints: ${blocked.join(', ')}`
+      )
+    }
+    toApply = kept
+  }
+
+  const { valid, rejected } = validatePatchBatch(toApply, {
     objective: options?.objective,
     editStrategy,
   })
   if (rejected.length > 0) {
     const first = rejected[0]
-    const patch = patches.find((p) => p.path === first?.path) ?? patches[0]
+    const patch = toApply.find((p) => p.path === first?.path) ?? toApply[0]
     const mode =
       patch != null
         ? resolvePatchValidationMode(

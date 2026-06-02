@@ -91,11 +91,29 @@ function resolveCompletionStatus(input: {
   runStatus: AgentRunStatus
   warnings: number
   taskVerification?: TaskVerificationResult
+  /**
+   * The run engine accepted a working app (build + preview healthy) despite
+   * strict DOM heuristics not passing. Show success-with-warnings rather than a
+   * false FAILED/verification_failed.
+   */
+  acceptedWithWarnings?: boolean
 }): AgentRunCompletionStatus {
   if (input.runStatus === 'cancelled' || input.runStatus === 'paused') return 'cancelled'
   if (input.runStatus === 'failed' || input.runStatus === 'failed_needs_user') return 'failed'
   if (input.runStatus === 'verification_failed') return 'verification_failed'
   if (input.runStatus === 'completed_partial') return 'completed_partial'
+
+  // A working, building, preview-ready app is success. When the engine accepted
+  // it with soft-DOM warnings, never downgrade to verification_failed.
+  if (
+    input.acceptedWithWarnings &&
+    (input.runStatus === 'completed' || input.runStatus === 'preview_ready')
+  ) {
+    return 'completed_with_warnings'
+  }
+  if (input.runStatus === 'preview_ready') {
+    return input.warnings > 0 ? 'completed_with_warnings' : 'completed'
+  }
 
   const task = input.taskVerification?.taskStatus
   if (task === 'failed_verification') return 'verification_failed'
@@ -216,9 +234,18 @@ export function buildRunCompletionSummary(input: {
   resolvedProvider?: 'ollama' | 'gemini' | 'openrouter' | 'groq' | 'anthropic'
   resolvedModel?: string
   routingReason?: string
+  /** Non-fatal notices (e.g. optional provider timeouts after core success). */
+  notices?: string[]
+  /**
+   * Engine accepted a working app (build + preview healthy) despite strict DOM
+   * heuristics — surface as success-with-warnings, not a failure.
+   */
+  acceptedWithWarnings?: boolean
 }): AgentRunCompletionSummary {
   const errorsRemaining = input.diagnostics.filter((d) => d.severity === 'error').length
-  const warnings = input.diagnostics.filter((d) => d.severity === 'warning').length
+  const diagnosticWarnings = input.diagnostics.filter((d) => d.severity === 'warning').length
+  const notices = unique(input.notices ?? []).filter(Boolean)
+  const warnings = diagnosticWarnings + notices.length
   const technical = input.technicalStatus ?? {
     patchesApplied: input.changedFiles.length > 0,
     buildPassed:
@@ -246,6 +273,7 @@ export function buildRunCompletionSummary(input: {
     runStatus: input.runStatus,
     warnings,
     taskVerification: input.taskVerification,
+    acceptedWithWarnings: input.acceptedWithWarnings,
   })
 
   const whatChanged = inferWhatChanged({
@@ -292,6 +320,14 @@ export function buildRunCompletionSummary(input: {
   if (verification.shadowDomSummary) {
     rawTextLines.push(`- Shadow DOM: ${verification.shadowDomSummary}`)
   }
+  if (notices.length) {
+    rawTextLines.push('')
+    rawTextLines.push('Warnings:')
+    for (const n of notices.slice(0, 6)) rawTextLines.push(`- ${n}`)
+  }
+  const isSuccessStatus =
+    status === 'completed' || status === 'completed_with_warnings'
+
   if (taskVerification) {
     rawTextLines.push('')
     rawTextLines.push('Task verification:')
@@ -299,12 +335,31 @@ export function buildRunCompletionSummary(input: {
       const mark = c.passed ? '✅' : '❌'
       rawTextLines.push(`${mark} ${c.label}${c.detail ? ` — ${c.detail}` : ''}`)
     }
-    if (taskVerification.missingRequired.length) {
+    if (taskVerification.missingRequired.length && isSuccessStatus) {
+      // App works (build + preview) — these strict checks did not pass but are
+      // not blocking. Surface as soft notes, not red blockers.
       rawTextLines.push('')
-      rawTextLines.push('Missing:')
+      rawTextLines.push('Soft checks (not blocking):')
       for (const m of taskVerification.missingRequired.slice(0, 8)) {
         rawTextLines.push(`- ${m}`)
       }
+    }
+  }
+
+  // Real blockers — only for genuine failures, kept distinct from warnings.
+  if (!isSuccessStatus && status !== 'cancelled') {
+    const blockers: string[] = []
+    if (verification.errorsRemaining > 0) {
+      blockers.push(`${verification.errorsRemaining} build/type error(s) remaining`)
+    }
+    if (!verification.buildPassed) blockers.push('Build did not pass')
+    for (const m of taskVerification?.missingRequired.slice(0, 8) ?? []) {
+      blockers.push(m)
+    }
+    if (blockers.length) {
+      rawTextLines.push('')
+      rawTextLines.push('Blockers:')
+      for (const b of unique(blockers).slice(0, 10)) rawTextLines.push(`- ${b}`)
     }
   }
   if (approval) {

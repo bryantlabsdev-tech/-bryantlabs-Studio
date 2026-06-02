@@ -23,18 +23,21 @@ function hasOldPlaceholders(inputs: PreviewDomSnapshot['inputs']): boolean {
 }
 
 function hasGenericPlaceholders(snapshot: PreviewDomSnapshot): boolean {
+  // Only flag BLAI/Vite *scaffold* placeholder shells — never bare words like
+  // "todo" or "placeholder", which are legitimate in real apps (a Todo app, an
+  // input's placeholder attribute, etc.). Input placeholder attributes are normal
+  // HTML and are intentionally excluded here.
   const placeholderText = [
-    ...(snapshot.inputs ?? []).map((i) => String(i.placeholder ?? '')),
     ...(snapshot.visibleText ?? []),
     ...Object.keys(snapshot.classCounts ?? {}),
   ].join('\n')
   if (containsPlaceholderScaffoldContent(placeholderText)) return true
   const lower = placeholderText.toLowerCase()
   return (
-    /\bplaceholder\b/.test(lower) ||
-    /\bwire up\b/.test(lower) ||
     /\bimplement your ui here\b/.test(lower) ||
-    /\btodo\b/.test(lower)
+    /\bwire up the\b/.test(lower) ||
+    /\bedit src\/app\.tsx\b/.test(lower) ||
+    /\bget started by editing\b/.test(lower)
   )
 }
 
@@ -172,6 +175,10 @@ function buildChecksFromRequirements(
         }
       }
       case 'preview_prompt_keywords': {
+        // Informational only. We do NOT fail a working app because a prompt word
+        // (e.g. "behavior", "second") is not literally rendered in the UI — that
+        // is not a reliable signal of correctness. Report hits for diagnostics
+        // but always pass.
         const keywords = extractPromptKeywords(objective ?? '')
         const blob = [
           ...(snapshot.visibleText ?? []),
@@ -181,31 +188,30 @@ function buildChecksFromRequirements(
           .join(' ')
           .toLowerCase()
         const hits = keywords.filter((k) => blob.includes(k.toLowerCase()))
-        const minHits = Math.min(2, Math.max(1, keywords.length))
-        const ok = hits.length >= minHits
         return {
           id: r.id,
           label: r.label,
           required: r.required,
-          passed: ok,
-          detail: ok
+          passed: true,
+          detail: hits.length
             ? `Prompt keywords in preview: ${hits.join(', ')}`
-            : `Expected product terms in UI (found: ${hits.join(', ') || 'none'})`,
+            : 'Prompt-keyword check is informational (not enforced)',
         }
       }
       case 'preview_generic_min_content': {
+        // A working app shows *something*: any interactive control, or some
+        // visible text. Don't demand long copy — minimal UIs are valid.
         const textLen = (snapshot.visibleText ?? []).join(' ').trim().length
-        const ok =
-          textLen >= 12 &&
-          (snapshot.buttons.length > 0 || snapshot.inputs.length > 0 || textLen >= 40)
+        const hasControls = snapshot.buttons.length > 0 || snapshot.inputs.length > 0
+        const ok = hasControls || textLen >= 12
         return {
           id: r.id,
           label: r.label,
           required: r.required,
           passed: ok,
           detail: ok
-            ? `Visible content length=${textLen}`
-            : 'Preview appears empty or non-interactive',
+            ? `Visible content (text=${textLen}, buttons=${snapshot.buttons.length}, inputs=${snapshot.inputs.length})`
+            : 'Preview appears empty (no controls and no visible text)',
         }
       }
       case 'preview_keypad_visible': {

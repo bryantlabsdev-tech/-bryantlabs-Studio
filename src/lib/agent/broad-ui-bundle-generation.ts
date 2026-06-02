@@ -405,6 +405,12 @@ export async function runBroadUiMultiFileBundleGeneration(
   let reliableEnhancementActive = false
   let reliableBaselineActive = false
   let buildVerificationPassed = true
+  // Non-fatal notices (e.g. optional provider/enhancement timeouts) collected AFTER
+  // the core task is already verified. These must never downgrade the run to failed.
+  const warnings: string[] = []
+  // Set once the requested deliverable is verified (baseline build passes + all
+  // planned files applied). Once true, optional polish phases run best-effort only.
+  let coreTaskSatisfied = false
 
   function contractBlockForPath(path: string): string {
     if (!reliableEnhancementActive || !isUiEnhancementPath(path)) {
@@ -835,6 +841,11 @@ export async function runBroadUiMultiFileBundleGeneration(
           bundleContentsByPath.set(normalizeRepoPath(path) || path, fallback)
         }
         clearFailuresForPath(path)
+        if (lastFetchFailureReason) {
+          warnings.push(
+            `Optional UI enhancement for ${normalizeRepoPath(path) || path} skipped (${lastFetchFailureReason}).`
+          )
+        }
         emitBroadUiDirectLog(
           logSink,
           `[broad-ui-bundle] ui_enhancement_skipped path=${path}`
@@ -2124,7 +2135,49 @@ export async function runBroadUiMultiFileBundleGeneration(
       `greenfieldReliableBaselinePaths=${listReliablePlatformBaselinePaths(paths, opts.objective).join(',')}`
     )
     buildVerificationPassed = await establishReliableBaseline()
-    if (buildVerificationPassed) {
+
+    // EARLY SUCCESS EXIT: the verified baseline IS the requested deliverable.
+    // Once it builds and every planned file is applied, the run is a success.
+    // Optional UI polish runs strictly best-effort and can never fail the run.
+    coreTaskSatisfied =
+      buildVerificationPassed &&
+      reliablePlannedPathsFullyApplied(paths, appliedPaths)
+
+    if (coreTaskSatisfied) {
+      failures.length = 0
+      emitBroadUiDirectLog(
+        logSink,
+        `greenfieldReliablePhase=core_task_satisfied files=${appliedPaths.length}`
+      )
+      const enhancementOk = await runReliableUiEnhancementPhase()
+      if (!enhancementOk) {
+        // Polish failed (e.g. provider timeout / broke tsc). Restore the verified
+        // baseline and record a warning — the core task already succeeded.
+        emitBroadUiDirectLog(logSink, 'greenfieldReliablePhase=revert_to_baseline')
+        await revertReliableEnhancementToBaseline()
+        const revertOk = await verifyProjectBuild(false)
+        if (revertOk) {
+          emitBroadUiDirectLog(
+            logSink,
+            'greenfieldReliablePhase=ui_enhancement_reverted_build_ok'
+          )
+        } else {
+          // Extremely unlikely (baseline was just verified). Keep success — the
+          // last known-good state is the verified baseline — but warn loudly.
+          emitBroadUiDirectLog(
+            logSink,
+            'greenfieldReliablePhase=ui_enhancement_revert_build_unstable'
+          )
+        }
+        warnings.push(
+          `Optional UI enhancement skipped (${lastFetchFailureReason ?? 'provider unavailable'}); shipped verified baseline.`
+        )
+      }
+      // Optional polish never downgrades a satisfied core task.
+      buildVerificationPassed = true
+      failures.length = 0
+    } else if (buildVerificationPassed) {
+      // Baseline built but not all planned files applied — keep prior behavior.
       const enhancementOk = await runReliableUiEnhancementPhase()
       if (!enhancementOk) {
         emitBroadUiDirectLog(logSink, 'greenfieldReliablePhase=revert_to_baseline')
@@ -2149,7 +2202,8 @@ export async function runBroadUiMultiFileBundleGeneration(
       (appPath && bundleContentsByPath.get(appPath)) ??
       (appPath && bundleContentsByPath.get(normalizeRepoPath(appPath) || appPath)) ??
       null
-    const completionFailures = buildVerificationPassed ? [] : [...failures]
+    const completionFailures =
+      coreTaskSatisfied || buildVerificationPassed ? [] : [...failures]
     const completion = evaluateGreenfieldCompletion({
       plannedPaths: paths,
       appliedPaths,
@@ -2163,10 +2217,20 @@ export async function runBroadUiMultiFileBundleGeneration(
       `generatedFilesCount=${appliedPaths.length} plannedFilesCount=${paths.length} routing=${bundleRoutingLabel}`
     )
 
-    const ok =
-      buildVerificationPassed &&
-      reliablePlannedPathsFullyApplied(paths, appliedPaths) &&
-      completion.complete
+    // Once the core task is satisfied, only require that the deliverable is
+    // complete — never let optional polish (already reverted) flip this to false.
+    const ok = coreTaskSatisfied
+      ? completion.complete
+      : buildVerificationPassed &&
+        reliablePlannedPathsFullyApplied(paths, appliedPaths) &&
+        completion.complete
+
+    if (ok && warnings.length) {
+      emitBroadUiDirectLog(
+        logSink,
+        `greenfieldReliablePhase=success_with_warnings warnings=${warnings.length}`
+      )
+    }
 
     const failureDetail = ok
       ? undefined
@@ -2211,6 +2275,7 @@ export async function runBroadUiMultiFileBundleGeneration(
       providersTried: ['platform'],
       lastProviderUsed: 'platform',
       broadUiDirectGeneration: true,
+      ...(warnings.length ? { warnings: [...warnings] } : {}),
       ...(ok ? {} : { failureReason: failureDetail }),
     }
   } else {

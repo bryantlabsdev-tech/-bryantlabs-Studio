@@ -66,6 +66,20 @@ export function hasScopedEditRestriction(text: string): boolean {
   return extractScopedEditFiles(text).length > 0
 }
 
+/** Union explicit path scopes (user + constraint policy). */
+export function mergeAllowedEditScopes(
+  ...lists: (string[] | null | undefined)[]
+): string[] {
+  const out = new Set<string>()
+  for (const list of lists) {
+    for (const p of list ?? []) {
+      const norm = p.replace(/\\/g, '/').replace(/^\.\//, '')
+      if (norm) out.add(norm)
+    }
+  }
+  return [...out]
+}
+
 /** Resolve scoped paths against the project index; drop unknown paths. */
 export async function resolveScopedEditFiles(
   projectId: string,

@@ -64,12 +64,12 @@ describe('runGreenfieldFolderBootstrapIfNeeded', () => {
     })
     expect(result.bootstrapped).toBe(true)
     expect(result.indexedCount).toBeGreaterThan(0)
-    expect(logs).toContain('greenfield=true')
+    expect(logs.some((l) => l.startsWith('greenfield=true'))).toBe(true)
     expect(logs).toContain('autoScaffoldStarted=true')
     expect(logs.some((l) => l.includes('continueOriginalPrompt=true'))).toBe(true)
   })
 
-  it('skips bootstrap for edit prompts', async () => {
+  it('skips bootstrap for edit prompts on a populated workspace', async () => {
     const { ensureGenericWorkspaceScaffold } = await import(
       '@/lib/agent/generic-scaffold-flow'
     )
@@ -81,5 +81,23 @@ describe('runGreenfieldFolderBootstrapIfNeeded', () => {
     })
     expect(result.bootstrapped).toBe(false)
     expect(ensureGenericWorkspaceScaffold).not.toHaveBeenCalled()
+  })
+
+  it('scaffolds an empty workspace even when the prompt is not textbook greenfield', async () => {
+    const { ensureGenericWorkspaceScaffold } = await import(
+      '@/lib/agent/generic-scaffold-flow'
+    )
+    const logs: string[] = []
+    const result = await runGreenfieldFolderBootstrapIfNeeded({
+      projectId: 'p1',
+      objective: 'make me a notes app',
+      repoPath: '/tmp/empty-folder',
+      fileMap: emptyMap(),
+      scaffoldEmptyWorkspace: true,
+      onLog: (l) => logs.push(l),
+    })
+    expect(result.bootstrapped).toBe(true)
+    expect(ensureGenericWorkspaceScaffold).toHaveBeenCalled()
+    expect(logs.some((l) => l.includes('scaffoldEmptyWorkspace=true'))).toBe(true)
   })
 })

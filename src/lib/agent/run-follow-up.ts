@@ -1,5 +1,8 @@
 import type { AgentRun } from '@/types/agent-run'
 import type { RunApprovalMode } from '@/types/agent-run'
+import { createFreshDomainRunContext } from '@/lib/agent/app-intent'
+import { parseEditConstraints } from '@/lib/agent/edit-constraints'
+import { mergeProjectStateForFollowUpResume } from '@/lib/agent/run-project-state'
 
 export interface FollowUpResumeInput {
   run: AgentRun
@@ -12,6 +15,15 @@ export function buildFollowUpResumeRun(input: FollowUpResumeInput): AgentRun {
   const base = run.objective.split('\n\nUser follow-up:')[0].trim()
   const objective = `${base}\n\nUser follow-up:\n${followUpMessage.trim()}`
 
+  const domainCtx = createFreshDomainRunContext(objective)
+  const constraints = parseEditConstraints(objective)
+  const projectState = mergeProjectStateForFollowUpResume(
+    run.projectState,
+    run,
+    domainCtx,
+    constraints
+  )
+
   return {
     ...run,
     objective,
@@ -19,12 +31,18 @@ export function buildFollowUpResumeRun(input: FollowUpResumeInput): AgentRun {
     error: undefined,
     pendingApproval: undefined,
     completedAt: undefined,
-    /** Re-evaluate requirements/profile for the new follow-up objective. */
+    completionSummary: undefined,
+    /** Re-evaluate requirements for the follow-up slice of the objective. */
     requirements: undefined,
-    verifierProfileId: undefined,
+    verifierProfileId: domainCtx.profileId,
+    /** Keep prior verification snapshot in projectState; clear active gate for re-run. */
     taskVerification: undefined,
     taskStatus: undefined,
-    completionSummary: undefined,
+    projectState: {
+      ...projectState,
+      constraintSummary: constraints.summary,
+      lastDiagnostics: run.lastDiagnostics ?? projectState.lastDiagnostics,
+    },
     updatedAt: Date.now(),
   }
 }
@@ -34,7 +52,9 @@ export function canResumeRunWithFollowUp(run: AgentRun | null): boolean {
   return (
     run.status === 'failed_needs_user' ||
     run.status === 'verification_failed' ||
-    run.status === 'completed_partial'
+    run.status === 'completed_partial' ||
+    run.status === 'completed' ||
+    run.status === 'preview_ready'
   )
 }
 

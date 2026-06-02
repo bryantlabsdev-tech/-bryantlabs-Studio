@@ -1,5 +1,5 @@
 import type { ProjectFileMap } from '@/lib/agent/project-file-map'
-import { userIntentObjectiveForRouting } from '@/lib/agent/greenfield-run-state'
+import { routingIntentObjective } from '@/lib/agent/routing-objective'
 import {
   detectWorkspaceStack,
   type WorkspaceStackSnapshot,
@@ -15,7 +15,7 @@ export interface GreenfieldWorkspaceState {
 
 /** User wants a new app built in the linked folder (not enhance/preserve). */
 export function isGreenfieldCreatePrompt(objective: string | undefined): boolean {
-  const t = userIntentObjectiveForRouting(objective ?? '')
+  const t = routingIntentObjective(objective ?? '')
   if (!t) return false
 
   if (/\bfrom\s+scratch\b/i.test(t)) return true

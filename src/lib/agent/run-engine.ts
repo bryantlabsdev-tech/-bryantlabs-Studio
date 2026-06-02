@@ -221,6 +221,47 @@ import {
   formatDomainRoutingLogLine,
 } from '@/lib/agent/app-intent'
 import {
+  buildConstraintPromptBlock,
+  parseEditConstraints,
+  type EditConstraintPolicy,
+} from '@/lib/agent/edit-constraints'
+import {
+  buildErrorFixBatch,
+  buildErrorFixBatchPromptNote,
+} from '@/lib/agent/error-fix-batch'
+import {
+  buildEditTargetingPromptNote,
+  resolveFollowUpEditCandidates,
+} from '@/lib/agent/edit-targeting'
+import {
+  mergeRunProjectState,
+  snapshotProjectStateFromRun,
+} from '@/lib/agent/run-project-state'
+import {
+  buildVerificationRegressionNote,
+  mergeDiagnosticsForRepair,
+  recordFileRolesInState,
+  resolveConstraintsWithProjectState,
+  resolveDomainRunContextWithState,
+  snapshotConstraintsForState,
+  touchProjectStateRouting,
+} from '@/lib/agent/run-project-state-ops'
+import {
+  effectiveRoutingObjective,
+  isEffectiveGreenfieldCreate,
+  shouldEnforceFullOutcomeChecklist,
+  shouldRunGreenfieldMandatoryPipeline,
+  shouldUseGreenfieldOutcomeGate,
+} from '@/lib/agent/run-routing-context'
+import { constrainPlanToErrorFixTargets } from '@/lib/agent/error-fix-target'
+import {
+  isSoftVerificationCheckId,
+} from '@/lib/agent/greenfield-outcome-gate'
+import {
+  buildUiOnlyRepairPrompt,
+  shouldRepairUiOnly,
+} from '@/lib/agent/ui-only-repair'
+import {
   buildGenericProductBlueprint,
   sortBroadUiGenerationOrder,
 } from '@/lib/agent/generic-product-blueprint'
@@ -258,6 +299,14 @@ import {
 } from '@/lib/agent/calculator-ui-regression'
 import type { PreviewDomSnapshot } from '@/lib/agent/preview-verification/types'
 import { tryApplyAppTs2652Repair } from '@/lib/agent/diagnostics/apply-app-ts2652-repair'
+import { tryApplyDependencyAwareRepair } from '@/lib/agent/diagnostics/apply-dependency-aware-repair'
+import {
+  createAdaptiveBudget,
+  evaluateBudget,
+  formatBudgetDecisionLog,
+  recordProgress,
+  type AdaptiveBudgetState,
+} from '@/lib/agent/adaptive-budget'
 import {
   findPrimaryTs2872Diagnostic,
   tryApplyTs2872SurgicalRepair,
@@ -410,8 +459,30 @@ export async function executeAgentRun(
   const threshold = options.uncertaintyThreshold ?? 45
   const approvalMode = toRunApprovalMode(options.approvalMode ?? run.approvalMode)
   const errorFixMaxAttempts = execBudget.maxErrorRepairAttempts
+  // Adaptive budget (Phase D): extends repair attempts while the build keeps
+  // making measurable progress (errors shrinking / files applied), stops on
+  // sustained no-progress or a hard ceiling so long builds finish instead of
+  // being killed mid-progress.
+  let adaptiveRepairBudget: AdaptiveBudgetState = createAdaptiveBudget({
+    baseMaxRepairAttempts: errorFixMaxAttempts,
+    baseWallClockMs: execBudget.runWallClockMs,
+    hardMaxWallClockMs: Math.max(execBudget.runWallClockMs * 2, 30 * 60 * 1000),
+  })
 
-  const domainCtx = createFreshDomainRunContext(baseObjective)
+  let projectState = mergeRunProjectState(
+    run.projectState,
+    snapshotProjectStateFromRun(
+      run,
+      createFreshDomainRunContext(baseObjective),
+      parseEditConstraints(baseObjective)
+    )
+  )
+  let domainCtx = resolveDomainRunContextWithState(baseObjective, projectState)
+  let editConstraints = resolveConstraintsWithProjectState(baseObjective, projectState)
+  projectState = touchProjectStateRouting(projectState, baseObjective)
+  projectState = mergeRunProjectState(projectState, {
+    persistedConstraints: snapshotConstraintsForState(editConstraints),
+  })
   const maxAttempts = effectiveMaxRunAttempts({
     baseMax: options.maxAttempts ?? execBudget.maxRunAttempts,
     runStartedAsGreenfield: domainCtx.runStartedAsGreenfield,
@@ -467,6 +538,10 @@ export async function executeAgentRun(
   let previewUpdated = false
   let errorFixAttempts = 0
   let outcomeAttemptCount = 0
+  // Dependency-aware repair (Phase A): bounded rounds of missing-module creation.
+  const MAX_DEPENDENCY_REPAIR_ROUNDS = 4
+  let dependencyRepairRounds = 0
+  let dependencyRepairExhausted = false
   let skipNextAttemptIncrement = false
   let lastShadowLayoutChanged: boolean | undefined
   let lastShadowSummary: string | undefined
@@ -480,6 +555,12 @@ export async function executeAgentRun(
   let greenfieldBuildPipelineOk = true
   const progressTracker = new RunProgressTracker()
   const changedFiles: string[] = []
+  // Non-fatal notices surfaced after the core task already succeeded
+  // (e.g. an optional cloud-provider timeout during a polish phase).
+  const runNotices: string[] = []
+  // Engine accepted a working app (build + preview healthy) despite strict DOM
+  // heuristics not passing — show success-with-warnings, never a false failure.
+  let acceptedWithSoftWarnings = false
   const internalSourceErrorTracker = new InternalAgentSourceErrorTracker()
 
   initRunTelemetry(run.id, settings.model)
@@ -540,8 +621,33 @@ export async function executeAgentRun(
     appendRunGraphNode(current.runGraph, partial)
 
   const push = async (partial: Partial<AgentRun>, status?: AgentRunStatus) => {
+    if (partial.lastDiagnostics?.length) {
+      projectState = mergeRunProjectState(projectState, {
+        lastDiagnostics: partial.lastDiagnostics,
+      })
+    }
+    if (partial.changedFiles?.length) {
+      projectState = mergeRunProjectState(projectState, {
+        changedFiles: partial.changedFiles,
+      })
+      projectState = recordFileRolesInState(projectState, partial.changedFiles)
+    }
+    if (partial.taskVerification) {
+      projectState = mergeRunProjectState(projectState, {
+        lastTaskStatus: partial.taskStatus ?? current.taskStatus,
+        lastVerification: {
+          taskStatus: partial.taskVerification.taskStatus,
+          missingRequired: partial.taskVerification.missingRequired,
+        },
+      })
+    }
+    projectState = mergeRunProjectState(projectState, {
+      constraintSummary: editConstraints.summary,
+      persistedConstraints: snapshotConstraintsForState(editConstraints),
+    })
     current = patchRun(current, {
       ...partial,
+      projectState,
       ...(status ? { status } : {}),
       streamLog: [...current.streamLog, ...(partial.streamLog ?? [])].slice(-120),
     })
@@ -634,6 +740,8 @@ export async function executeAgentRun(
       resolvedProvider: current.resolvedProvider,
       resolvedModel: current.resolvedModel,
       routingReason: current.routingReason,
+      notices: runNotices.length ? runNotices : undefined,
+      acceptedWithWarnings: acceptedWithSoftWarnings,
     })
 
     await push({ completionSummary, changedFiles: uniqChangedFiles }, result.status)
@@ -692,34 +800,34 @@ export async function executeAgentRun(
   async function tryFinishRunAfterTechnicalSuccess(
     technical: RunTechnicalStatus
   ): Promise<'done' | 'retry' | 'terminal'> {
+    const completionObjective = effectiveRoutingObjective(objective)
     const uniqFiles = [...new Set(changedFiles)]
     let requirements = current.requirements ?? []
-    if (!requirements.length && domainCtx.runStartedAsGreenfield) {
-      requirements = extractTaskRequirements(baseObjective, domainCtx.profileId)
+
+    if (!technical.buildPassed || !technical.diagnosticsClear) {
+      emit('status', formatGreenfieldOutcomeGateLog(
+          false,
+          !technical.buildPassed ? 'build_failed' : 'diagnostics_not_clear'
+        )
+      )
+      await push({
+        technicalStatus: technical,
+        taskStatus: 'failed',
+        status: 'failed_needs_user',
+        error:
+          'Build or TypeScript verification failed — fix errors before marking the run complete.',
+      })
+      return 'terminal'
+    }
+
+    if (!requirements.length && shouldUseGreenfieldOutcomeGate(completionObjective)) {
+      requirements = extractTaskRequirements(completionObjective, domainCtx.profileId)
       if (requirements.length) {
         await push({ requirements, verifierProfileId: domainCtx.profileId })
       }
     }
 
     if (!requirements.length) {
-      if (
-        domainCtx.runStartedAsGreenfield &&
-        (!technical.buildPassed || !technical.diagnosticsClear)
-      ) {
-        emit('status', formatGreenfieldOutcomeGateLog(
-            false,
-            !technical.buildPassed ? 'build_failed' : 'diagnostics_not_clear'
-          )
-        )
-        await push({
-          technicalStatus: technical,
-          taskStatus: 'failed',
-          status: 'failed_needs_user',
-          error:
-            'Greenfield run requires a passing TypeScript check and build before completion.',
-        })
-        return 'terminal'
-      }
       await push(
         {
           technicalStatus: technical,
@@ -813,14 +921,14 @@ export async function executeAgentRun(
     }
 
     const taskVerification = verifyTaskOutcome({
-      objective: baseObjective,
+      objective: completionObjective,
       projectId: project.id,
       changedFiles: uniqFiles,
       fileContents,
       technical,
       requirements,
       profileId: resolveVerifierProfileForObjective(
-        baseObjective,
+        completionObjective,
         current.verifierProfileId
       ),
       previewDom,
@@ -836,7 +944,8 @@ export async function executeAgentRun(
       emit('status', `Requirement not met: ${c.label}${c.detail ? ` — ${c.detail}` : ''}`)
     }
 
-    const outcomeDone = domainCtx.runStartedAsGreenfield
+    const useGreenfieldGate = shouldUseGreenfieldOutcomeGate(completionObjective)
+    let outcomeDone = useGreenfieldGate
       ? isGreenfieldOutcomeSatisfied({
           runStartedAsGreenfield: true,
           technical,
@@ -847,14 +956,55 @@ export async function executeAgentRun(
           taskStatus: taskVerification.taskStatus,
           buildPassed: technical.buildPassed,
         })
-    if (domainCtx.runStartedAsGreenfield) {
+    const priorMissing = projectState?.lastVerification?.missingRequired ?? []
+    if (
+      priorMissing.length > 0 &&
+      taskVerification.missingRequired.some((m) =>
+        priorMissing.some((p) => p.includes(m) || m.includes(p))
+      )
+    ) {
+      outcomeDone = false
+      emit(
+        'status',
+        `Prior verification gaps remain: ${buildVerificationRegressionNote(projectState, taskVerification.missingRequired).trim()}`
+      )
+    }
+    if (useGreenfieldGate) {
       emit('status', formatGreenfieldOutcomeGateLog(
           outcomeDone,
           outcomeDone ? undefined : taskVerification.missingRequired.slice(0, 2).join('; ')
         )
       )
     }
-    const outcomeStatus = outcomeDone ? 'done' : 'failed'
+    // Protect a working app: if build + preview are both healthy and the only
+    // unmet *required* checks are soft DOM/preview heuristics (ids prefixed with
+    // "preview_"), accept the run as success-with-warnings instead of rolling
+    // back working code. A rendered, building app is ground truth; strict DOM
+    // keyword/layout heuristics are not reliable enough to fail it.
+    const failingRequired = taskVerification.checks.filter(
+      (c) => c.required && !c.passed
+    )
+    const onlySoftDomFailures =
+      failingRequired.length > 0 &&
+      failingRequired.every((c) => isSoftVerificationCheckId(c.id))
+    const workingAppDespiteDomChecks =
+      !outcomeDone &&
+      technical.buildPassed &&
+      technical.diagnosticsClear &&
+      technical.previewRunning &&
+      onlySoftDomFailures
+    if (workingAppDespiteDomChecks) {
+      acceptedWithSoftWarnings = true
+      const labels = failingRequired.map((c) => c.label).join(', ')
+      const note = `Build + preview healthy; soft DOM checks not satisfied: ${labels}`
+      if (!runNotices.includes(note)) runNotices.push(note)
+      emit(
+        'status',
+        `Working app verified via build + live preview — accepting despite strict DOM checks (${labels})`
+      )
+    }
+    const outcomeStatus =
+      outcomeDone || workingAppDespiteDomChecks ? 'done' : 'failed'
 
     let runGraphAfterOutcome = graph({
       kind: 'outcome',
@@ -871,6 +1021,20 @@ export async function executeAgentRun(
     await push({ runGraph: runGraphAfterOutcome })
 
     if (outcomeStatus === 'done') {
+      if (
+        !technical.buildPassed ||
+        !technical.diagnosticsClear ||
+        taskVerification.taskStatus === 'failed'
+      ) {
+        await push({
+          technicalStatus: technical,
+          taskStatus: taskVerification.taskStatus,
+          taskVerification,
+          status: 'verification_failed',
+          error: 'Verification failed — cannot complete with build or requirement errors.',
+        })
+        return 'terminal'
+      }
       if (domainCtx.runStartedAsGreenfield) {
         emit('status', formatCursorParityReport(greenfieldSuccessParityDimensions())
         )
@@ -880,7 +1044,9 @@ export async function executeAgentRun(
           ? VERIFIER_ERROR_USER_MESSAGE
           : taskVerification.taskStatus === 'partial_pass_static_verification'
             ? 'Build passed — calculator markup/CSS verified statically (layout metrics unavailable)'
-            : 'Task requirements verified'
+            : workingAppDespiteDomChecks
+              ? 'App builds and preview renders — accepted with warnings'
+              : 'Task requirements verified'
       emitStatusStep(outcomeLabel, { status: 'done' })
       await push(
         {
@@ -949,7 +1115,9 @@ export async function executeAgentRun(
         return 'terminal'
       }
 
-      const esc = advanceRunEditStrategy(editStrategy, baseObjective)
+      const esc = advanceRunEditStrategy(editStrategy, baseObjective, {
+        surgicalAttempts: outcomeAttemptCount,
+      })
       editStrategy = esc.next
       recordRunTelemetry(run.id, { lastStrategy: strategyLabel(editStrategy) })
 
@@ -967,6 +1135,16 @@ export async function executeAgentRun(
         return 'terminal'
       }
 
+      const uiOnlyRepair = shouldRepairUiOnly({
+        objective: baseObjective,
+        taskStatus: taskVerification.taskStatus,
+        buildPassed: technical.buildPassed,
+        checks: taskVerification.checks,
+        appContent:
+          fileContents['src/App.tsx'] ??
+          fileContents['src/app.tsx'] ??
+          Object.entries(fileContents).find(([p]) => /app\.tsx$/i.test(p))?.[1],
+      })
       if (uiFixRetryEligible && isCalculatorUiObjective(baseObjective)) {
         uiRepairBaselineDomScore = scoreCalculatorDomSnapshot(previewDom)
         uiRepairBaselineDomSnapshot = previewDom
@@ -980,14 +1158,19 @@ export async function executeAgentRun(
       emit('retry', retryLabel)
       forceDeterministicTemplate = esc.preferDeterministicTemplate
       objective =
-        buildVerificationRetryPrompt(baseObjective, taskVerification, {
-          appContent:
-            fileContents['src/App.tsx'] ??
-            fileContents['src/app.tsx'] ??
-            Object.entries(fileContents).find(([p]) =>
-              /app\.tsx$/i.test(p)
-            )?.[1],
-        }) + esc.objectiveSuffix
+        (uiOnlyRepair && !isCalculatorUiObjective(baseObjective)
+          ? buildUiOnlyRepairPrompt(baseObjective)
+          : buildVerificationRetryPrompt(baseObjective, taskVerification, {
+              appContent:
+                fileContents['src/App.tsx'] ??
+                fileContents['src/app.tsx'] ??
+                Object.entries(fileContents).find(([p]) =>
+                  /app\.tsx$/i.test(p)
+                )?.[1],
+            })) + esc.objectiveSuffix
+      if (uiOnlyRepair) {
+        editConstraints = parseEditConstraints(objective, { fileMap: projectFileMap })
+      }
       current.taskMemory = appendMemoryNote(
         current.taskMemory,
         'rejectedFixes',
@@ -1295,11 +1478,48 @@ export async function executeAgentRun(
     }
 
     let errorFixTarget: ErrorFixTarget | undefined
+    let errorFixBatchTargets: ErrorFixTarget[] | undefined
     if (isErrorFix) {
-      const latest = useWorkspaceStore.getState().diagnostics.find((d) => d.severity === 'error')
-      if (latest?.filePath) {
-        errorFixTarget = { filePath: latest.filePath, line: latest.line }
-        emit('action', `Error fix target: ${latest.filePath}${latest.line ? `:${latest.line}` : ''}`)
+      const wsDiags = useWorkspaceStore.getState().diagnostics
+      const mergedForPlan = mergeDiagnosticsForRepair(
+        wsDiags.map((d) => ({
+          id: d.id,
+          severity: d.severity,
+          message: d.message,
+          source: 'build' as const,
+          raw: d.message,
+          file: d.filePath,
+          line: d.line,
+        })),
+        projectState.lastDiagnostics
+      )
+      const planRepairContents: Record<string, string> = {}
+      for (const d of mergedForPlan) {
+        if (d.file) {
+          const body = await loadFileContentFromIndex(project.id, d.file)
+          if (body != null) planRepairContents[d.file] = body
+        }
+      }
+      const planBatch =
+        mergedForPlan.length > 0
+          ? buildErrorFixBatch({
+              diagnostics: mergedForPlan,
+              fileContents: planRepairContents,
+            })
+          : null
+      if (planBatch && planBatch.targets.length > 0) {
+        errorFixBatchTargets = planBatch.targets
+        errorFixTarget = planBatch.primaryTarget
+        emit(
+          'action',
+          `Error fix batch (plan): ${planBatch.targets.map((t) => t.filePath).join(', ')}`
+        )
+      } else {
+        const latest = wsDiags.find((d) => d.severity === 'error')
+        if (latest?.filePath) {
+          errorFixTarget = { filePath: latest.filePath, line: latest.line }
+          emit('action', `Error fix target: ${latest.filePath}${latest.line ? `:${latest.line}` : ''}`)
+        }
       }
     }
 
@@ -1371,6 +1591,7 @@ export async function executeAgentRun(
           errorFixTarget,
           projectFileMap,
           {
+            errorFixTargets: errorFixBatchTargets,
             onPlanningLog: (line) => emit('status', line),
             reuseGreenfieldPlan: greenfieldPlannerPlan,
             onDeterministicFallback: (gf) => {
@@ -1524,11 +1745,27 @@ export async function executeAgentRun(
     emit('status', formatAgentCycleLog('plan', 'agent_plan_ready'))
 
     const verifierProfileId = domainCtx.profileId
-    const requirements = extractTaskRequirements(baseObjective, verifierProfileId)
+    // The generic outcome checklist (layout-changed / no-placeholder / min-content DOM
+    // gates) is meant for greenfield builds and broad UI rebuilds. Surgical fixes and
+    // iterative enhancements only asked to change specific behavior, so enforcing
+    // "layout materially changed" against them fails working code. Scope it to the
+    // request: only greenfield/broad-rebuild runs carry the full checklist.
+    let enforceOutcomeChecklist = shouldEnforceFullOutcomeChecklist({
+      objective,
+      domainCtx,
+    })
+    let requirements = enforceOutcomeChecklist
+      ? extractTaskRequirements(baseObjective, verifierProfileId)
+      : []
     if (requirements.length) {
       emit('action', `Outcome checklist: ${requirements.length} requirement(s) (${verifierProfileId})`
       )
       await push({ requirements, verifierProfileId })
+    } else if (!enforceOutcomeChecklist) {
+      emit(
+        'status',
+        'outcome_checklist=scoped_to_request reason=surgical_or_enhancement_edit'
+      )
     }
 
     const preLoopLifecycle = await checkRunLifecycleOrNull()
@@ -1570,7 +1807,29 @@ export async function executeAgentRun(
       if (followUps.length) {
         const block = followUps.map((msg: string) => `- ${msg}`).join('\n')
         objective = `${objective.split('\n\nUser follow-up:')[0]}\n\nUser follow-up:\n${block}`
+        domainCtx = resolveDomainRunContextWithState(objective, projectState, domainCtx)
+        editConstraints = resolveConstraintsWithProjectState(objective, projectState, {
+          fileMap: projectFileMap,
+        })
+        projectState = touchProjectStateRouting(projectState, objective)
+        enforceOutcomeChecklist = shouldEnforceFullOutcomeChecklist({
+          objective,
+          domainCtx,
+        })
+        if (enforceOutcomeChecklist) {
+          requirements = extractTaskRequirements(
+            effectiveRoutingObjective(objective),
+            domainCtx.profileId
+          )
+          if (requirements.length) {
+            await push({ requirements, verifierProfileId: domainCtx.profileId })
+          }
+        } else {
+          requirements = []
+        }
+        isErrorFix = false
         emitStatusStep('Continuing with your follow-up…', { status: 'running', tool: 'done' })
+        emit('status', formatDomainRoutingLogLine(domainCtx))
         for (const m of followUps) {
           emit('action', `Follow-up: ${m.slice(0, 120)}`)
         }
@@ -1594,6 +1853,18 @@ export async function executeAgentRun(
       }
       emitStatusStep('Planning edits…', { status: 'running', tool: 'grep' })
 
+      let editTargetingNote = ''
+      if (!isErrorFix && !isEffectiveGreenfieldCreate(objective)) {
+        const candidates = await resolveFollowUpEditCandidates({
+          projectId: project.id,
+          objective,
+          settings,
+          fileMap: projectFileMap,
+          projectState,
+        })
+        editTargetingNote = buildEditTargetingPromptNote(candidates)
+      }
+
       await createPrePatchCheckpoint(
         current.id,
         sessionId,
@@ -1612,11 +1883,15 @@ export async function executeAgentRun(
             current.resolvedProvider !== 'ollama' &&
             current.retryHistory.length > 0,
         })
+        const loopObjective =
+          objective +
+          buildConstraintPromptBlock(editConstraints) +
+          editTargetingNote
         toolResult = await runToolLoop({
           project,
           settings,
           sessionId,
-          objective,
+          objective: loopObjective,
           plan,
           approvalMode,
           memoryPrompt,
@@ -1624,10 +1899,14 @@ export async function executeAgentRun(
           fileMap: projectFileMap,
           runCreatedFilePaths,
           errorFixTarget,
+          errorFixTargets: errorFixBatchTargets,
           isErrorFix,
           forceDeterministicTemplate,
           scaffoldMode: domainCtx.scaffoldMode,
-          runStartedAsGreenfield: domainCtx.runStartedAsGreenfield,
+          runStartedAsGreenfield:
+            domainCtx.runStartedAsGreenfield && isEffectiveGreenfieldCreate(objective),
+          constraintPolicy: editConstraints,
+          editTargetingNote,
           greenfieldPlan: greenfieldPlannerPlan,
           repoPath,
           greenfieldChildProjectCwd,
@@ -1660,6 +1939,11 @@ export async function executeAgentRun(
         })
 
         patches = toolResult.patches
+        if (toolResult.warnings?.length) {
+          for (const w of toolResult.warnings) {
+            if (w && !runNotices.includes(w)) runNotices.push(w)
+          }
+        }
         alreadyAppliedInLoop =
           toolResult.appliedPaths.length > 0 &&
           patches.length > 0 &&
@@ -2026,6 +2310,7 @@ export async function executeAgentRun(
           const applied = await applyPatchesToRepo(project.id, sessionId, patches, {
             objective: baseObjective,
             editStrategy: inferEditStrategyFromPatches(patches),
+            constraintPolicy: editConstraints,
           })
           batchId = applied.batchId
           changedPaths = applied.changedPaths
@@ -2138,7 +2423,13 @@ export async function executeAgentRun(
               includeFullBuild: useFullVerification,
             })
 
-      if (domainCtx.runStartedAsGreenfield && !isErrorFix) {
+      if (
+        shouldRunGreenfieldMandatoryPipeline({
+          objective,
+          isErrorFix,
+          hadGreenfieldStart: domainCtx.runStartedAsGreenfield,
+        })
+      ) {
         emit('status', formatAgentCycleLog('observe', 'build_pipeline'))
         const pipeline = await runGreenfieldBuildPipeline({
           projectId: project.id,
@@ -2237,10 +2528,13 @@ export async function executeAgentRun(
       // During repair passes, prefer the fresh terminal snippet diagnostics.
       // `devServerLogs` can contain stale compiler errors from earlier runs.
       let unique = isErrorFix
-        ? enrichDiagnosticsFromCommandOutput(
-            [],
-            current.terminalSnippet,
-            'build'
+        ? mergeDiagnosticsForRepair(
+            enrichDiagnosticsFromCommandOutput(
+              [],
+              current.terminalSnippet,
+              'build'
+            ),
+            projectState.lastDiagnostics
           )
         : (() => {
             const merged = mergeStructuredDiagnostics(fromDev, fromTerm)
@@ -2312,6 +2606,58 @@ export async function executeAgentRun(
           afterDiags: unique,
           strategy: repairStrategyLevel,
         })
+      }
+
+      // Dependency-aware repair (Phase A): when the build fails on missing
+      // imported modules, create compile-safe stubs for them first so the next
+      // compile can resolve the graph. Driven by the dependency structure, not
+      // by "the first error file". Bounded so it can't loop forever.
+      if (hasBlockingErrors(unique) && !dependencyRepairExhausted) {
+        const knownPaths = [
+          ...(projectFileMap?.existingPaths ?? new Set<string>()),
+          ...changedFiles,
+        ]
+        const depRepair = await tryApplyDependencyAwareRepair({
+          projectId: project.id,
+          sessionId,
+          diagnostics: unique,
+          knownPaths,
+          loadFile: (p) => loadFileContentFromIndex(project.id, p),
+          objective: baseObjective,
+        })
+        if (depRepair.ok && depRepair.createdPaths.length > 0) {
+          dependencyRepairRounds += 1
+          if (dependencyRepairRounds >= MAX_DEPENDENCY_REPAIR_ROUNDS) {
+            dependencyRepairExhausted = true
+          }
+          for (const p of depRepair.createdPaths) {
+            if (!changedFiles.includes(p)) changedFiles.push(p)
+          }
+          bumpPreviewAfterEdits(project.id)
+          emit(
+            'action',
+            `Dependency-aware repair created ${depRepair.createdPaths.length} missing module(s): ${depRepair.createdPaths.join(', ')}`
+          )
+          const tscAfterDeps = await runAgentCommand(project.id, 'npx tsc --noEmit', {
+            confirmed: true,
+            timeoutMs: commandTimeoutFromBudget('npx tsc --noEmit', execBudget),
+            cwd: greenfieldChildProjectCwd ?? undefined,
+          })
+          if (tscAfterDeps.output) {
+            await push({
+              terminalSnippet: tscAfterDeps.output.slice(-2000),
+              commandsRun: recordCommandInMemory(current, 'npx tsc --noEmit'),
+            })
+          }
+          unique = enrichDiagnosticsFromCommandOutput([], tscAfterDeps.output, 'build')
+          await push({ lastDiagnostics: unique })
+          if (!hasBlockingErrors(unique)) {
+            continue
+          }
+        } else {
+          // No missing modules to create — don't retry this each iteration.
+          dependencyRepairExhausted = true
+        }
       }
 
       if (domainCtx.runStartedAsGreenfield && hasBlockingErrors(unique)) {
@@ -2770,11 +3116,35 @@ export async function executeAgentRun(
       }
 
       errorFixAttempts += 1
-      const errFile = unique.find((d) => d.severity === 'error' && d.file)
-      if (errFile?.file) {
-        errorFixTarget = { filePath: errFile.file, line: errFile.line }
-        emit('action', formatRepairProgressLabel('file_changed', errFile.file)
+
+      const repairFileContents: Record<string, string> = {}
+      for (const d of unique) {
+        if (d.file) {
+          const body = await loadFileContentFromIndex(project.id, d.file)
+          if (body != null) repairFileContents[d.file] = body
+        }
+      }
+      const repairBatch = buildErrorFixBatch({
+        diagnostics: unique,
+        fileContents: repairFileContents,
+      })
+      if (repairBatch) {
+        errorFixBatchTargets = repairBatch.targets
+        errorFixTarget = repairBatch.primaryTarget
+        emit(
+          'action',
+          `Repair batch (${repairBatch.group.label}): ${repairBatch.targets.map((t) => t.filePath).join(', ')}`
         )
+        if (errorFixBatchTargets.length > 1) {
+          plan = constrainPlanToErrorFixTargets(plan, errorFixBatchTargets, catalog)
+        }
+      } else {
+        const errFile = unique.find((d) => d.severity === 'error' && d.file)
+        if (errFile?.file) {
+          errorFixTarget = { filePath: errFile.file, line: errFile.line }
+          errorFixBatchTargets = [errorFixTarget]
+          emit('action', formatRepairProgressLabel('file_changed', errFile.file))
+        }
       }
 
       current.taskMemory = recordTsRepairAttempt(
@@ -2784,10 +3154,29 @@ export async function executeAgentRun(
         true
       )
 
-      if (errorFixAttempts > errorFixMaxAttempts) {
+      adaptiveRepairBudget = recordProgress(adaptiveRepairBudget, {
+        timestamp: Date.now(),
+        errorCount: unique.filter((d) => d.severity === 'error').length,
+        filesApplied: changedFiles.length,
+      })
+      const budgetDecision = evaluateBudget(adaptiveRepairBudget)
+      emit('status', formatBudgetDecisionLog(budgetDecision))
+      // Static cap is the floor; progress can extend it up to the hard ceiling.
+      const effectiveMaxAttempts = Math.max(
+        errorFixMaxAttempts,
+        budgetDecision.effectiveMaxRepairAttempts
+      )
+
+      if (errorFixAttempts > effectiveMaxAttempts || budgetDecision.shouldStop) {
         await rollbackLatestPostApplyCheckpoint('error-fix retry limit')
-        emit('status', 'Repair passes exhausted — needs user help')
-        const repairMsg = `Agent could not fix errors after ${errorFixMaxAttempts} repair attempt(s).\n\n${buildAgentRunFailureReport(current)}`
+        const why =
+          budgetDecision.stopReason === 'no_progress'
+            ? 'no measurable progress'
+            : budgetDecision.stopReason === 'hard_cap_time'
+              ? 'time budget exhausted'
+              : `${effectiveMaxAttempts} repair attempt(s)`
+        emit('status', `Repair passes exhausted (${why}) — needs user help`)
+        const repairMsg = `Agent could not fix errors after ${errorFixAttempts} repair attempt(s) (${why}).\n\n${buildAgentRunFailureReport(current)}`
         await push(
           {
             status: 'failed_needs_user',
@@ -2801,7 +3190,8 @@ export async function executeAgentRun(
 
       objective =
         buildRepairStrategyObjective(baseObjective, unique, current.taskMemory) +
-        buildDiagnosticMemoryPrompt(current.taskMemory)
+        buildDiagnosticMemoryPrompt(current.taskMemory) +
+        (repairBatch ? buildErrorFixBatchPromptNote(repairBatch) : '')
       isErrorFix = true
       editStrategy = 'surgical'
       repairStrategyLevel = 'targeted_patch'
@@ -2847,9 +3237,15 @@ export async function executeAgentRun(
       )
     }
 
-    const ok = current.status === 'completed'
+    // A technically successful run = build/preview succeeded. `preview_ready` is a
+    // success state too. Only `completed` was previously treated as ok, which
+    // downgraded working runs to FAILED whenever the loop ended on a healthy
+    // preview without a final `completed` push. (Optional-phase warnings keep
+    // status `completed` and surface via notices, so ok stays true there.)
+    const ok = current.status === 'completed' || current.status === 'preview_ready'
     const summaryByStatus: Partial<Record<AgentRunStatus, string>> = {
       completed: `Completed: ${changedFiles.length} file(s) changed`,
+      preview_ready: `Completed: ${changedFiles.length} file(s) changed, preview updated`,
       completed_partial: `Partial completion: ${current.taskVerification?.missingRequired.slice(0, 3).join('; ') ?? 'requirements missing'}`,
       verification_failed: `Verification failed: ${current.error ?? current.taskVerification?.missingRequired.slice(0, 3).join('; ') ?? 'requirements not met'}`,
       failed_no_edits:

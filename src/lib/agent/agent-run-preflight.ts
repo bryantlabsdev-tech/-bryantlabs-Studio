@@ -167,7 +167,15 @@ export async function ensureProjectReadyForAgentRun(opts: {
     }
   }
 
-  if (catalog.entries.length === 0 && !allowEmptyIndex && !greenfieldCreate) {
+  // After an auto-rescan attempt, an empty index means the linked folder has no
+  // indexable source on disk — i.e. a brand-new/empty project that is *ready to
+  // scaffold*, not a folder that needs manual indexing. Treat it as scaffold-ready
+  // regardless of the prompt wording, so greenfield creation is never blocked by a
+  // missing index (and never mislabeled "No indexed source files").
+  const workspaceIsEmpty = catalog.entries.length === 0 && rescanned
+  const scaffoldReady = greenfieldCreate || workspaceIsEmpty
+
+  if (catalog.entries.length === 0 && !allowEmptyIndex && !scaffoldReady) {
     throw new AgentRunPreflightError(
       'No indexed source files for this project. Link a folder and run Rescan index before starting the agent.',
       'no_index',
@@ -175,10 +183,14 @@ export async function ensureProjectReadyForAgentRun(opts: {
     )
   }
 
+  if (workspaceIsEmpty && !greenfieldCreate) {
+    onLog?.('emptyWorkspace=true scaffoldReady=true reason=empty_folder_ready_to_scaffold')
+  }
+
   let fileMap = await buildProjectFileMap(projectId, catalog)
   let greenfieldBootstrapped = false
 
-  if (greenfieldCreate && bootstrapRepoPath) {
+  if (scaffoldReady && bootstrapRepoPath) {
     try {
       const boot = await runGreenfieldFolderBootstrapIfNeeded({
         projectId,
@@ -187,6 +199,7 @@ export async function ensureProjectReadyForAgentRun(opts: {
         fileMap,
         preserveLinkedRepoPath: shouldIsolateGreenfieldInChildProject(repoPath, objective),
         childRelDir: greenfieldChildProjectDir ?? undefined,
+        scaffoldEmptyWorkspace: workspaceIsEmpty,
         onLog,
       })
       if (boot.bootstrapped) {

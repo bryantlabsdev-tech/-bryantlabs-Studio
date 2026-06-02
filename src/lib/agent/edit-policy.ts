@@ -5,6 +5,10 @@ import {
   isBroadRebuildTargetFile,
   isBroadUiRebuildIntent,
 } from '@/lib/agent/jsx-task-intent'
+import {
+  effectiveRoutingObjective,
+  isEffectiveGreenfieldCreate,
+} from '@/lib/agent/run-routing-context'
 
 export { isBroadRebuildForFile }
 
@@ -84,16 +88,18 @@ export function resolveEditPolicy(opts: {
   if (opts.isErrorFix || opts.errorFixTargetFile) {
     return ERROR_FIX_POLICY
   }
-  if (opts.runStartedAsGreenfield) {
-    return broadRebuildPolicy(opts.objective)
+  const routingObjective = effectiveRoutingObjective(opts.objective)
+  const greenfieldCreate = isEffectiveGreenfieldCreate(opts.objective)
+  if (greenfieldCreate) {
+    return broadRebuildPolicy(routingObjective)
   }
-  if (isEnhancementIntent(opts.objective, {
-    runStartedAsGreenfield: opts.runStartedAsGreenfield,
+  if (isEnhancementIntent(routingObjective, {
+    runStartedAsGreenfield: greenfieldCreate,
   })) {
     return ITERATIVE_ENHANCEMENT_POLICY
   }
-  if (isBroadUiRebuildIntent(opts.objective)) {
-    return broadRebuildPolicy(opts.objective)
+  if (isBroadUiRebuildIntent(routingObjective)) {
+    return broadRebuildPolicy(routingObjective)
   }
   return SURGICAL_POLICY
 }

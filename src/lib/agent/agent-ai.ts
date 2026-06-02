@@ -26,6 +26,7 @@ import {
 } from '@/lib/ai/provider-output-guard'
 import type { ChatCompletionMessage, StreamOptions } from '@/lib/ai/types'
 import type { AppSettings } from '@/types'
+import { listConfiguredCloudProviderIds } from '@/lib/ai/cloud-provider-selection'
 import { isProviderLockEnabled } from '@/lib/agent/provider-lock'
 import { RunPausedForLaterError } from '@/lib/agent/run-paused-error'
 import {
@@ -214,28 +215,28 @@ function applyOllamaFallbackOptions(options?: StreamOptions): StreamOptions {
   }
 }
 
-function isCloudAgentOverride(override: AgentProviderOverride | undefined): boolean {
-  return (
-    override === 'gemini_cloud_boost' ||
-    override === 'openrouter_cloud' ||
-    override === 'groq_cloud' ||
-    override === 'anthropic_cloud' ||
-    override === 'auto'
-  )
-}
-
-/** Automatic local fallback when a cloud provider fails (non-throttle). */
+/**
+ * Automatic local fallback when a cloud provider fails (non-throttle).
+ *
+ * Policy: only degrade to Ollama when the user has NO cloud provider available
+ * (no configured cloud API keys). If cloud providers exist, we do NOT silently
+ * switch the whole run to local — the cloud error is surfaced/handled instead.
+ * If the user explicitly selected Ollama, the run is already on Ollama (no
+ * "fallback" needed).
+ */
 function shouldAutoFallbackToOllama(
   err: unknown,
-  options?: StreamOptions
+  _options?: StreamOptions
 ): boolean {
-  if (isProviderLockEnabled(useAppStore.getState().settings)) return false
+  const settings = useAppStore.getState().settings
+  if (isProviderLockEnabled(settings)) return false
   if (!(err instanceof AIError)) return false
   if (isProviderThrottleError(err) || isCloudRateLimitError(err)) return false
   const override = useAgentRunStore.getState().activeRun?.selectedProviderOverride
   if (override === 'ollama_local') return false
-  if (isCloudAgentOverride(override)) return true
-  return options?.forceCloud === true
+  // Cloud is available → keep using cloud (surface the error); never auto-degrade.
+  const cloudAvailable = listConfiguredCloudProviderIds(settings).length > 0
+  return !cloudAvailable
 }
 
 function announceAutoOllamaFallback(err: AIError): void {

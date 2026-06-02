@@ -9,7 +9,7 @@ import {
 } from '@/lib/agent/greenfield-detection'
 import {
   createGreenfieldRunLock,
-  userIntentObjectiveForRouting,
+  routingIntentObjective,
 } from '@/lib/agent/greenfield-run-state'
 import { inferProductIntent } from '@/lib/agent/product-intent'
 import { planGreenfieldApp } from '@/lib/agent/greenfield-planner'
@@ -113,14 +113,16 @@ export function createFreshDomainRunContext(
   objective: string,
   opts?: { plannedCreates?: string[] }
 ): DomainRunContext {
-  const userObjective = userIntentObjectiveForRouting(objective)
-  const greenfieldLock = createGreenfieldRunLock(userObjective)
+  // Follow-up runs route by the follow-up text (current ask on an existing app),
+  // not the original "build X" prompt the run continues.
+  const routingObjective = routingIntentObjective(objective)
+  const greenfieldLock = createGreenfieldRunLock(objective)
   const appIntent: AppIntent = 'generic_react_app'
-  const productIntent = inferProductIntent(userObjective)
-  const scaffoldMode = shouldEnableScaffoldMode(userObjective, appIntent)
+  const productIntent = inferProductIntent(routingObjective)
+  const scaffoldMode = shouldEnableScaffoldMode(routingObjective, appIntent)
   const pack = packForIntent(appIntent)
-  const routing = resolveAppTaskRouting(userObjective, { appIntent, scaffoldMode })
-  const plan = scaffoldMode ? planGreenfieldApp(userObjective) : null
+  const routing = resolveAppTaskRouting(routingObjective, { appIntent, scaffoldMode })
+  const plan = scaffoldMode ? planGreenfieldApp(routingObjective) : null
   const blueprint =
     scaffoldMode ? buildGenericProductBlueprint(objective) : null
 

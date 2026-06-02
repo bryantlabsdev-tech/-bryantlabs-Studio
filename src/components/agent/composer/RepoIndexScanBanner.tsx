@@ -1,15 +1,13 @@
 import { useState } from 'react'
-import { FolderSearch } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { useAppStore } from '@/store/useAppStore'
-import { isGreenfieldCreatePrompt } from '@/lib/agent/greenfield-detection'
 
 export interface RepoIndexScanBannerProps {
   projectId: string | undefined
   desktop: boolean
   repoPath: string | null
   indexedCount: number | undefined
-  /** When set, empty index is informational for greenfield create (not a hard block). */
+  /** Accepted for compatibility; readiness is driven by workspace state, not prompt text. */
   taskHint?: string
 }
 
@@ -18,7 +16,6 @@ export function RepoIndexScanBanner({
   desktop,
   repoPath,
   indexedCount,
-  taskHint,
 }: RepoIndexScanBannerProps) {
   const rescanRepo = useAppStore((s) => s.rescanRepo)
   const scanning = useAppStore((s) => s.repoScanCount !== null)
@@ -48,41 +45,33 @@ export function RepoIndexScanBanner({
     )
   }
 
-  const greenfieldCreate = isGreenfieldCreatePrompt(taskHint)
-
-  if (greenfieldCreate) {
-    return (
-      <div className="shrink-0 rounded-md border border-violet-500/30 bg-violet-500/10 px-2.5 py-2 text-[11px] text-violet-100/90">
-        <p>
-          <span className="font-medium text-violet-200">New app folder.</span> Run Agent will
-          scaffold Vite + React, install dependencies, index files, then build your app — no manual
-          scan required.
-        </p>
-      </div>
-    )
-  }
-
+  // A linked folder with nothing indexed is a brand-new/empty project that is
+  // ready to scaffold — Run Agent scaffolds and indexes automatically. Framing
+  // this as a hard "No indexed source files" block was misleading and prompt
+  // dependent. The Scan affordance stays for the case of linking an *existing*
+  // project whose index was cleared.
   return (
-    <div className="shrink-0 rounded-md border border-sky-500/30 bg-sky-500/10 px-2.5 py-2 text-[11px] text-sky-100/90">
-      <div className="flex items-start gap-2">
-        <FolderSearch className="size-3.5 shrink-0 mt-0.5 text-sky-300" aria-hidden />
-        <div className="min-w-0 flex-1 space-y-1.5">
-          <p>
-            <span className="font-medium text-sky-200">No indexed source files.</span> Scan the
-            linked folder before Run Agent can edit your project.
-          </p>
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            className="h-7 text-[11px]"
-            disabled={scanning}
-            onClick={() => void handleScan()}
-          >
-            {scanning ? 'Scanning…' : 'Scan project'}
-          </Button>
-          {scanError && <p className="text-rose-300/90">{scanError}</p>}
-        </div>
+    <div className="shrink-0 rounded-md border border-violet-500/30 bg-violet-500/10 px-2.5 py-2 text-[11px] text-violet-100/90">
+      <div className="min-w-0 flex-1 space-y-1.5">
+        <p>
+          <span className="font-medium text-violet-200">Empty project — ready to scaffold.</span>{' '}
+          Run Agent will scaffold Vite + React, install dependencies, index files, then build your
+          app — no manual scan required.
+        </p>
+        <p className="text-violet-100/70">
+          Linking an existing project? Scan it first so the agent can edit your files.
+        </p>
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          className="h-7 text-[11px]"
+          disabled={scanning}
+          onClick={() => void handleScan()}
+        >
+          {scanning ? 'Scanning…' : 'Scan project'}
+        </Button>
+        {scanError && <p className="text-rose-300/90">{scanError}</p>}
       </div>
     </div>
   )

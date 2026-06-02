@@ -1,7 +1,7 @@
 import { isCalculatorAppIntent } from '@/lib/agent/app-intent'
 import type { PatchValidationOptions } from '@/lib/agent/patch-validate'
 import { isEnhancementIntent } from '@/lib/agent/enhancement-intent'
-import { userIntentObjectiveForRouting } from '@/lib/agent/greenfield-run-state'
+import { routingIntentObjective } from '@/lib/agent/greenfield-run-state'
 
 /** Detect when the user task warrants a full component/file rewrite (not surgical). */
 
@@ -57,7 +57,7 @@ const NARROW_EDIT_PATTERNS = [
 ]
 
 export function isBroadUiRebuildIntent(objective: string | undefined): boolean {
-  const t = userIntentObjectiveForRouting(objective ?? '')
+  const t = routingIntentObjective(objective ?? '')
   if (!t) return false
   if (isEnhancementIntent(t)) return false
   if (NARROW_EDIT_PATTERNS.some((re) => re.test(t))) return false

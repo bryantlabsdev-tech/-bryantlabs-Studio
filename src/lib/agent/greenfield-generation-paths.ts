@@ -1,6 +1,10 @@
 import { inferDynamicAppBlueprint } from '@/lib/agent/dynamic-app-blueprint'
 import { sortBroadUiGenerationOrder } from '@/lib/agent/broad-ui-path-order'
 import type { GreenfieldAppPlan } from '@/lib/agent/greenfield-planner'
+import {
+  detectSaaSScale,
+  planSaaSScaleGeneration,
+} from '@/lib/agent/saas-scale-blueprint'
 
 /**
  * When the heuristic recommends several files, the LLM planner often returns only
@@ -56,7 +60,33 @@ export function resolveGreenfieldGenerationFilePaths(opts: {
   objective?: string
 }): string[] {
   const fromPlan = getHeuristicBlueprintPaths(opts.greenfieldPlan, opts.objective)
-  return mergeGreenfieldGenerationPaths(fromPlan, opts.productBlueprintPaths)
+  // SaaS-scale prompts (CRM, dashboards, admin panels, multi-route SaaS) expand
+  // into a feature/route-organized file plan generated in dependency order.
+  const saasPaths = resolveSaaSScalePaths(opts.objective)
+  return mergeGreenfieldGenerationPaths(fromPlan, opts.productBlueprintPaths, saasPaths)
+}
+
+/**
+ * When a prompt is SaaS-scale, return the chunk-ordered (foundation-first) file
+ * plan so generation/assembly proceeds dependency-first. Returns [] otherwise.
+ */
+export function resolveSaaSScalePaths(objective?: string): string[] {
+  if (!objective || !detectSaaSScale(objective)) return []
+  const plan = planSaaSScaleGeneration(objective)
+  if (!plan.useChunkedGeneration) return []
+  // Preserve dependency order: emit chunk files in chunk order (foundation,
+  // shared, then features/routes), de-duplicated.
+  const ordered: string[] = []
+  const seen = new Set<string>()
+  for (const chunk of plan.chunkPlan.chunks) {
+    for (const f of chunk.files) {
+      if (!seen.has(f)) {
+        seen.add(f)
+        ordered.push(f)
+      }
+    }
+  }
+  return ordered
 }
 
 /** Expand plan.files when LLM merge collapsed below the heuristic blueprint. */

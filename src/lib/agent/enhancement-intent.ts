@@ -1,5 +1,5 @@
 import { isGreenfieldCreatePrompt } from '@/lib/agent/greenfield-detection'
-import { userIntentObjectiveForRouting } from '@/lib/agent/greenfield-run-state'
+import { routingIntentObjective } from '@/lib/agent/greenfield-run-state'
 
 /**
  * Detect iterative enhancement tasks (preserve existing app, surgical edits only).
@@ -50,7 +50,7 @@ export function isEnhancementIntent(
   opts?: { runStartedAsGreenfield?: boolean }
 ): boolean {
   if (opts?.runStartedAsGreenfield) return false
-  const t = userIntentObjectiveForRouting(objective ?? '')
+  const t = routingIntentObjective(objective ?? '')
   if (!t) return false
   if (ENHANCEMENT_PATTERNS.some((re) => re.test(t))) return true
   if (isGreenfieldCalculatorIntent(t)) return false

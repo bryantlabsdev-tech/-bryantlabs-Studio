@@ -27,7 +27,9 @@ import {
 } from '@/lib/agent/paths'
 import {
   filterPatchesToErrorFixTarget,
+  filterPatchesToErrorFixTargets,
   getErrorFixAllowedPaths,
+  getErrorFixAllowedPathsFromTargets,
   type ErrorFixTarget,
 } from '@/lib/agent/error-fix-target'
 import {
@@ -36,6 +38,10 @@ import {
   parseUserAllowedPathsFromTask,
   resolveUserScopedPaths,
 } from '@/lib/agent/user-file-scope'
+import {
+  filterPatchesByConstraints,
+  type EditConstraintPolicy,
+} from '@/lib/agent/edit-constraints'
 
 export class PatchGenerationError extends Error {
   readonly debug: PatchGenerationDebug[]
@@ -490,7 +496,11 @@ export async function generateAgentPatches(
   project: ProjectProfile,
   task: string,
   plan: AgentPlan,
-  errorFixTarget?: ErrorFixTarget
+  errorFixTarget?: ErrorFixTarget,
+  opts?: {
+    errorFixTargets?: ErrorFixTarget[]
+    constraintPolicy?: EditConstraintPolicy
+  }
 ): Promise<PatchGenerationResult> {
   const catalog = await loadIndexedPathCatalog(project.id)
   if (catalog.entries.length === 0) {
@@ -510,11 +520,18 @@ export async function generateAgentPatches(
   const userScoped = parseUserAllowedPathsFromTask(task)
   const userResolved = userScoped ? resolveUserScopedPaths(userScoped, catalog) : null
 
-  let allowedPathsList = errorFixTarget
-    ? getErrorFixAllowedPaths(errorFixTarget, catalog)
-    : getAllowedPatchPaths(groundedPlan, catalog)
+  let allowedPathsList =
+    opts?.errorFixTargets && opts.errorFixTargets.length > 0
+      ? getErrorFixAllowedPathsFromTargets(opts.errorFixTargets, catalog)
+      : errorFixTarget
+        ? getErrorFixAllowedPaths(errorFixTarget, catalog)
+        : getAllowedPatchPaths(groundedPlan, catalog)
 
-  if (userResolved?.length) {
+  if (opts?.constraintPolicy?.allowedPaths?.length) {
+    allowedPathsList = opts.constraintPolicy.allowedPaths.filter((p) =>
+      catalog.pathSet.has(p)
+    )
+  } else if (userResolved?.length) {
     allowedPathsList = userResolved
   }
   if (allowedPathsList.length === 0) {
@@ -689,7 +706,37 @@ export async function generateAgentPatches(
     }
   }
 
-  if (errorFixTarget) {
+  if (opts?.constraintPolicy) {
+    const { patches: kept, blocked } = filterPatchesByConstraints(
+      patches,
+      opts.constraintPolicy
+    )
+    if (blocked.length > 0) {
+      allValidationErrors.push(
+        `Blocked edits violating user constraints: ${blocked.join(', ')}`
+      )
+    }
+    patches = kept
+  }
+
+  if (opts?.errorFixTargets && opts.errorFixTargets.length > 0) {
+    const allowed = opts.errorFixTargets.map((t) => t.filePath.replace(/\\/g, '/'))
+    const { patches: kept, blocked, allowedMismatch } = filterPatchesToErrorFixTargets(
+      patches,
+      allowed,
+      () =>
+        typeof window !== 'undefined' &&
+        window.confirm(
+          `AI proposed edits outside the repair batch:\n${blocked.join('\n')}\n\nAllowed: ${allowed.join(', ')}\n\nApply anyway?`
+        )
+    )
+    if (blocked.length > 0 && !allowedMismatch) {
+      allValidationErrors.push(
+        `Dropped patch(es) outside repair batch: ${blocked.join(', ')}`
+      )
+    }
+    patches = kept
+  } else if (errorFixTarget) {
     const targetNorm = errorFixTarget.filePath.replace(/\\/g, '/')
     const { patches: kept, blocked, allowedMismatch } = filterPatchesToErrorFixTarget(
       patches,

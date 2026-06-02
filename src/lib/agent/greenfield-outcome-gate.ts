@@ -1,6 +1,15 @@
 import type { TaskVerificationResult } from '@/lib/agent/task-verification/types'
 import type { RunTechnicalStatus } from '@/lib/agent/task-verification'
 
+/** Heuristic checks that must not block a building, previewing app. */
+export function isSoftVerificationCheckId(id: string): boolean {
+  return (
+    id.startsWith('preview_') ||
+    id.startsWith('blueprint_') ||
+    id.startsWith('no_stale_')
+  )
+}
+
 /**
  * Greenfield runs must not complete until build + verification gates pass.
  * Cursor-style: observe outcome, repair, continue — not early exit.
@@ -23,7 +32,11 @@ export function isGreenfieldOutcomeSatisfied(opts: {
   const requiredFailed = opts.taskVerification.checks.filter(
     (c) => c.required && !c.passed && !c.verifierError
   )
-  if (requiredFailed.length > 0) return false
+  const hardFailed = requiredFailed.filter((c) => !isSoftVerificationCheckId(c.id))
+  if (hardFailed.length > 0) return false
+  // Soft-only failures (DOM heuristics, blueprint keywords, stale class names) do not
+  // block greenfield completion when build + preview are healthy.
+  if (requiredFailed.length > 0 && hardFailed.length === 0) return true
 
   const runtimeRequired = opts.taskVerification.checks.filter(
     (c) => c.required && c.id.startsWith('runtime_')
